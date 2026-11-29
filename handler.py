@@ -875,7 +875,7 @@ def h3_t2v_generate(job_input):
 # ============================================================
 
 def h3_generate(job_input):
-    from video_frame_r2 import download_frame
+    from video_frame_r2 import download_frame, fit_frame
 
     ensure_comfyui()
 
@@ -939,7 +939,9 @@ def h3_generate(job_input):
         seed = int(seed)
 
     if first_frame_url is not None:
-        image_bytes = download_frame(first_frame_url)
+        image_bytes = fit_frame(
+            download_frame(first_frame_url), width, height, job_input.get("first_frame_fit")
+        )
     elif image_url:
         if not image_url.startswith(("https://", "http://")):
             raise ValueError(
@@ -1003,7 +1005,9 @@ def h3_generate(job_input):
     if job_input.get("action") == "h3_first_last_generate":
         last_frame_url = job_input.get("last_frame_url")
         if last_frame_url is not None:
-            last_bytes = download_frame(last_frame_url)
+            last_bytes = fit_frame(
+                download_frame(last_frame_url), width, height, job_input.get("last_frame_fit")
+            )
         else:
             last_frame = job_input.get("last_frame")
             if not isinstance(last_frame, str) or not last_frame:

@@ -1,9 +1,12 @@
 """Load frame inputs from the Studio's signed R2 object URLs."""
+from io import BytesIO
 import re
 from urllib.parse import parse_qs, urlsplit
 
 import requests
+from PIL import Image, ImageOps
 
+MAX_FRAME_PIXELS = 12_000_000
 MAX_FRAME_BYTES = 3 * 1024 * 1024
 R2_HOST = re.compile(r"[a-f0-9]{32}\.r2\.cloudflarestorage\.com")
 FRAME_PATH = re.compile(r"/[^/]+/uploads/video-frame-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)")
@@ -32,3 +35,31 @@ def download_frame(url):
     if not data:
         raise ValueError("R2 frame is empty.")
     return bytes(data)
+
+
+def fit_frame(data, width, height, method):
+    """Build a lossless, target-sized input without stretching the source."""
+    if method is None:
+        return data
+    if method not in ("contain", "cover"):
+        raise ValueError("Frame fit must be contain or cover.")
+
+    size = (width, height)
+    with Image.open(BytesIO(data)) as source:
+        if source.width * source.height > MAX_FRAME_PIXELS:
+            raise ValueError("Frame exceeds 12 million pixels.")
+        oriented = ImageOps.exif_transpose(source).convert("RGBA")
+        opaque = Image.new("RGB", oriented.size, "black")
+        opaque.paste(oriented, mask=oriented.getchannel("A"))
+        if method == "cover":
+            fitted = ImageOps.fit(opaque, size, Image.Resampling.LANCZOS)
+        else:
+            scale = min(width / opaque.width, height / opaque.height)
+            scaled_size = (max(1, round(opaque.width * scale)), max(1, round(opaque.height * scale)))
+            scaled = opaque.resize(scaled_size, Image.Resampling.LANCZOS)
+            fitted = Image.new("RGB", size, "black")
+            fitted.paste(scaled, ((width - scaled.width) // 2, (height - scaled.height) // 2))
+
+    output = BytesIO()
+    fitted.save(output, format="PNG")
+    return output.getvalue()
