@@ -995,6 +995,15 @@ def h3_generate(job_input):
         optional_loras=optional_loras,
     )
 
+    if job_input.get("action") == "h3_first_last_generate":
+        last_frame = job_input.get("last_frame")
+        if not isinstance(last_frame, str) or not last_frame:
+            raise ValueError("Missing input.last_frame.")
+        last_bytes = base64.b64decode(last_frame, validate=True)
+        last_name = upload_image(last_bytes, f"last_{uuid.uuid4().hex}.png")
+        workflow["last_frame_image"] = {"class_type": "LoadImage", "inputs": {"image": last_name}}
+        workflow["6"]["inputs"]["last_frame"] = ["last_frame_image", 0]
+
     prompt_id = queue_prompt(workflow)
 
     history = wait_for_result(
@@ -2044,7 +2053,7 @@ def handler(event):
                 resolve_loras=resolve_optional_loras,
             )
 
-        if action == "h3_generate":
+        if action in {"h3_generate", "h3_first_last_generate"}:
             return h3_generate(
                 input_data
             )
