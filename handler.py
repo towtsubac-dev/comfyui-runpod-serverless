@@ -875,14 +875,17 @@ def h3_t2v_generate(job_input):
 # ============================================================
 
 def h3_generate(job_input):
+    from video_frame_r2 import download_frame
+
     ensure_comfyui()
 
     image_b64 = job_input.get("image")
     image_url = job_input.get("image_url")
+    first_frame_url = job_input.get("first_frame_url")
 
-    if not image_b64 and not image_url:
+    if not image_b64 and not image_url and not first_frame_url:
         raise ValueError(
-            "Missing input.image or input.image_url."
+            "Missing start image."
         )
 
     prompt = job_input.get(
@@ -935,7 +938,9 @@ def h3_generate(job_input):
     if seed is not None:
         seed = int(seed)
 
-    if image_url:
+    if first_frame_url is not None:
+        image_bytes = download_frame(first_frame_url)
+    elif image_url:
         if not image_url.startswith(("https://", "http://")):
             raise ValueError(
                 "input.image_url must start with http:// or https://"
@@ -996,10 +1001,14 @@ def h3_generate(job_input):
     )
 
     if job_input.get("action") == "h3_first_last_generate":
-        last_frame = job_input.get("last_frame")
-        if not isinstance(last_frame, str) or not last_frame:
-            raise ValueError("Missing input.last_frame.")
-        last_bytes = base64.b64decode(last_frame, validate=True)
+        last_frame_url = job_input.get("last_frame_url")
+        if last_frame_url is not None:
+            last_bytes = download_frame(last_frame_url)
+        else:
+            last_frame = job_input.get("last_frame")
+            if not isinstance(last_frame, str) or not last_frame:
+                raise ValueError("Missing end image.")
+            last_bytes = base64.b64decode(last_frame, validate=True)
         last_name = upload_image(last_bytes, f"last_{uuid.uuid4().hex}.png")
         workflow["last_frame_image"] = {"class_type": "LoadImage", "inputs": {"image": last_name}}
         workflow["6"]["inputs"]["last_frame"] = ["last_frame_image", 0]
