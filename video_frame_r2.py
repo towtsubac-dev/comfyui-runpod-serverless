@@ -6,8 +6,8 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 from PIL import Image, ImageOps
 
-MAX_FRAME_PIXELS = 12_000_000
-MAX_FRAME_BYTES = 3 * 1024 * 1024
+MAX_FRAME_PIXELS = 40_000_000
+MAX_FRAME_BYTES = 20 * 1024 * 1024
 R2_HOST = re.compile(r"[a-f0-9]{32}\.r2\.cloudflarestorage\.com")
 FRAME_PATH = re.compile(r"/[^/]+/uploads/video-frame-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)")
 
@@ -28,7 +28,7 @@ def download_frame(url):
                 raise ValueError(f"R2 frame download failed (HTTP {response.status_code}).")
             for chunk in response.iter_content(chunk_size=65536):
                 if len(data) + len(chunk) > MAX_FRAME_BYTES:
-                    raise ValueError("R2 frame exceeds 3 MiB.")
+                    raise ValueError("R2 frame exceeds 20 MiB.")
                 data.extend(chunk)
     except requests.RequestException:
         raise ValueError("R2 frame download failed.") from None
@@ -39,18 +39,30 @@ def download_frame(url):
 
 def fit_frame(data, width, height, method):
     """Build a lossless, target-sized input without stretching the source."""
-    if method is None:
-        return data
-    if method not in ("contain", "cover"):
+    if method not in (None, "contain", "cover"):
         raise ValueError("Frame fit must be contain or cover.")
 
     size = (width, height)
     with Image.open(BytesIO(data)) as source:
+        if source.format not in ("PNG", "JPEG", "WEBP"):
+            raise ValueError("Frame must be PNG, JPEG, or WebP.")
         if source.width * source.height > MAX_FRAME_PIXELS:
-            raise ValueError("Frame exceeds 12 million pixels.")
-        oriented = ImageOps.exif_transpose(source).convert("RGBA")
-        opaque = Image.new("RGB", oriented.size, "black")
-        opaque.paste(oriented, mask=oriented.getchannel("A"))
+            raise ValueError("Frame exceeds 40 million pixels.")
+        if method is None:
+            return data
+
+        orientation = source.getexif().get(274, 1)
+        oriented = ImageOps.exif_transpose(source) if orientation != 1 else source
+        if "A" in oriented.getbands() or "transparency" in oriented.info:
+            rgba = oriented.convert("RGBA")
+            opaque = Image.new("RGB", oriented.size, "black")
+            opaque.paste(rgba, mask=rgba.getchannel("A"))
+        elif oriented.mode == "RGB":
+            if oriented is source and oriented.size == size:
+                return data
+            opaque = oriented
+        else:
+            opaque = oriented.convert("RGB")
         if method == "cover":
             fitted = ImageOps.fit(opaque, size, Image.Resampling.LANCZOS)
         else:
