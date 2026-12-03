@@ -93,7 +93,7 @@ class Ref2vaPreviewTests(unittest.TestCase):
     def test_ordered_registered_loras_are_connected_without_turbo(self):
         selected = [
             {"lora_name": "library_first.safetensors", "strength": 0.8},
-            {"lora_name": "library_second.safetensors", "strength": 0.35},
+            {"lora_name": "library_second.safetensors", "strength": -0.35},
             {"lora_name": "library_third.safetensors", "strength": 1.1},
             {"lora_name": "library_fourth.safetensors", "strength": 0.5},
             {"lora_name": "library_fifth.safetensors", "strength": 0.75},
@@ -104,7 +104,7 @@ class Ref2vaPreviewTests(unittest.TestCase):
         self.assertEqual(wf["31"]["inputs"]["model"], ["30", 0])
         self.assertEqual(wf["34"]["inputs"]["model"], ["33", 0])
         self.assertEqual(wf["8"]["inputs"]["model"], ["34", 0])
-        self.assertEqual(wf["31"]["inputs"]["strength_model"], 0.35)
+        self.assertEqual(wf["31"]["inputs"]["strength_model"], -0.35)
         self.assertEqual(wf["34"]["inputs"]["lora_name"], "library_fifth.safetensors")
         self.assertNotIn("9", wf)  # Never silently activate FL2VA Turbo.
 

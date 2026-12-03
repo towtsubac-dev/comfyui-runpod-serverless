@@ -139,8 +139,8 @@ def resolve_optional_loras(job_input, prompt):
                 strength = float(raw_strength)
             except (TypeError, ValueError):
                 raise ValueError("Invalid registered LoRA strength.")
-            if not 0.0 <= strength <= 1.5:
-                raise ValueError("Registered LoRA strength must be between 0.0 and 1.5.")
+            if not -1.5 <= strength <= 1.5:
+                raise ValueError("Registered LoRA strength must be between -1.5 and 1.5.")
             if selection in seen:
                 raise ValueError("Duplicate optional LoRA selection.")
             seen.add(selection)

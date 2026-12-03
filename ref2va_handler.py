@@ -146,8 +146,8 @@ def build_ref2va_workflow(image_filenames, prompt, width=864, height=480,
     model_ref = ["2", 0]
     for index, item in enumerate(selected):
         strength = float(item["strength"])
-        if not 0.0 <= strength <= 1.5:
-            raise ValueError("MiniMax Ref2VA LoRA strength must be 0–1.5.")
+        if not -1.5 <= strength <= 1.5:
+            raise ValueError("MiniMax Ref2VA LoRA strength must be -1.5–1.5.")
         node_id = str(30 + index)
         workflow[node_id] = {
             "class_type": "LoraLoaderModelOnly",
