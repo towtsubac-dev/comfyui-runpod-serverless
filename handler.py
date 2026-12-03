@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import requests
 import runpod
+from lora_url_policy import lora_source, open_signed_lora
+from memory_diagnostics import monitor_generation_memory
 
 
 # ============================================================
@@ -80,9 +82,7 @@ def download_registered_lora(item):
         raise ValueError("Invalid registered LoRA SHA256.")
     if type(size) is not int or not 16 <= size <= 2 * 1024 ** 3:
         raise ValueError("Invalid registered LoRA size.")
-    parsed = urlparse(url) if isinstance(url, str) else None
-    if not parsed or parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".r2.cloudflarestorage.com"):
-        raise ValueError("Invalid registered LoRA download host.")
+    provider = lora_source(url, lora_id)
 
     directory = os.path.join(COMFYUI_DIR, "models", "loras")
     os.makedirs(directory, exist_ok=True)
@@ -96,8 +96,7 @@ def download_registered_lora(item):
     try:
         hasher = hashlib.sha256()
         total = 0
-        with requests.get(url, stream=True, timeout=(15, 180), allow_redirects=False) as response:
-            response.raise_for_status()
+        with open_signed_lora(url, provider, timeout=(15, 180)) as response:
             with open(temporary, "wb") as output:
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if not chunk:
@@ -140,8 +139,8 @@ def resolve_optional_loras(job_input, prompt):
                 strength = float(raw_strength)
             except (TypeError, ValueError):
                 raise ValueError("Invalid registered LoRA strength.")
-            if not 0.0 <= strength <= 1.5:
-                raise ValueError("Registered LoRA strength must be between 0.0 and 1.5.")
+            if not -1.5 <= strength <= 1.5:
+                raise ValueError("Registered LoRA strength must be between -1.5 and 1.5.")
             if selection in seen:
                 raise ValueError("Duplicate optional LoRA selection.")
             seen.add(selection)
@@ -212,6 +211,7 @@ def start_comfyui():
             "--port",
             "8188",
             "--use-sage-attention",
+            "--fast-disk",
         ],
         cwd=COMFYUI_DIR,
         stdout=None,
@@ -875,14 +875,17 @@ def h3_t2v_generate(job_input):
 # ============================================================
 
 def h3_generate(job_input):
+    from video_frame_r2 import download_frame, fit_frame
+
     ensure_comfyui()
 
     image_b64 = job_input.get("image")
     image_url = job_input.get("image_url")
+    first_frame_url = job_input.get("first_frame_url")
 
-    if not image_b64 and not image_url:
+    if not image_b64 and not image_url and not first_frame_url:
         raise ValueError(
-            "Missing input.image or input.image_url."
+            "Missing start image."
         )
 
     prompt = job_input.get(
@@ -935,7 +938,11 @@ def h3_generate(job_input):
     if seed is not None:
         seed = int(seed)
 
-    if image_url:
+    if first_frame_url is not None:
+        image_bytes = fit_frame(
+            download_frame(first_frame_url), width, height, job_input.get("first_frame_fit")
+        )
+    elif image_url:
         if not image_url.startswith(("https://", "http://")):
             raise ValueError(
                 "input.image_url must start with http:// or https://"
@@ -994,6 +1001,21 @@ def h3_generate(job_input):
         seed=seed,
         optional_loras=optional_loras,
     )
+
+    if job_input.get("action") == "h3_first_last_generate":
+        last_frame_url = job_input.get("last_frame_url")
+        if last_frame_url is not None:
+            last_bytes = fit_frame(
+                download_frame(last_frame_url), width, height, job_input.get("last_frame_fit")
+            )
+        else:
+            last_frame = job_input.get("last_frame")
+            if not isinstance(last_frame, str) or not last_frame:
+                raise ValueError("Missing end image.")
+            last_bytes = base64.b64decode(last_frame, validate=True)
+        last_name = upload_image(last_bytes, f"last_{uuid.uuid4().hex}.png")
+        workflow["last_frame_image"] = {"class_type": "LoadImage", "inputs": {"image": last_name}}
+        workflow["6"]["inputs"]["last_frame"] = ["last_frame_image", 0]
 
     prompt_id = queue_prompt(workflow)
 
@@ -2006,6 +2028,7 @@ def run_workflow(
 # Main handler
 # ============================================================
 
+@monitor_generation_memory
 def handler(event):
     try:
         input_data = event.get(
@@ -2024,7 +2047,26 @@ def handler(event):
         if action == "h3_check":
             return h3_check()
 
-        if action == "h3_generate":
+        if action == "h3_ref2va_check":
+            from ref2va_handler import ref2va_check
+            ensure_comfyui()
+            return ref2va_check(comfy_get, COMFYUI_DIR)
+
+        if action == "h3_ref2va_generate":
+            from ref2va_handler import generate_ref2va
+            ensure_comfyui()
+            return generate_ref2va(
+                input_data,
+                upload_image=upload_image,
+                queue_prompt=queue_prompt,
+                wait_for_result=wait_for_result,
+                extract_outputs=extract_outputs,
+                download_output=download_output,
+                comfy_dir=COMFYUI_DIR,
+                resolve_loras=resolve_optional_loras,
+            )
+
+        if action in {"h3_generate", "h3_first_last_generate"}:
             return h3_generate(
                 input_data
             )
