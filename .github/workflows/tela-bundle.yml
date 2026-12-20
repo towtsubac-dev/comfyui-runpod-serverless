@@ -1,0 +1,38 @@
+name: Bundle Tela INT8 weights
+on:
+  push:
+    branches: [experiment/tela-h3]
+    paths: ['bundle/pack.py', 'bundle/merge.go', '.github/workflows/tela-bundle.yml']
+permissions:
+  contents: read
+  packages: write
+env:
+  BASE: ghcr.io/towtsubac-dev/tela-h3:91c1b0ee48cce33b4c50428c98da9f9b241477c0
+jobs:
+  weights:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [2,0,1,3,4]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          python -m pip install requests
+          python -u bundle/pack.py ${{ matrix.index }}
+  merge:
+    needs: weights
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd bundle
+          go mod init tela-bundle
+          go get github.com/google/go-containerregistry@v0.20.6
+          go mod tidy
+          go run merge.go
