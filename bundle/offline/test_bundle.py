@@ -48,3 +48,13 @@ class BundleTest(unittest.TestCase):
                 args=worker.command(x,Path(folder))
                 self.assertEqual(args[args.index("--lora")+1],worker.turbo+":1.0:branch")
                 self.assertEqual(args[args.index("--steps")+1],"8")
+
+    def test_ref_steps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            x=dict(action="h3_ref2va_generate",width=864,height=480,length=73,seed=42,
+                   prompt="boat",reference_images=[{"image":"YWJj"}]*2)
+            for steps in (4,8):
+                args=worker.command(dict(x,steps=steps),Path(folder))
+                self.assertEqual(args.count("--ref"),2)
+                self.assertEqual(len(args[args.index("--knots")+1].split(",")),steps+1)
+            with self.assertRaises(ValueError): worker.command(dict(x,steps=6),Path(folder))

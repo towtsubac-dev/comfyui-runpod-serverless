@@ -107,19 +107,33 @@ def fetch(url,path,limit,lora_id=None):
 
 def command(x,tmp):
     action=x["action"]
-    if action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
+    ref=action=="h3_ref2va_generate"
+    steps=x.get("steps",8)
+    if not ref and action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
     w,h,n,seed=(x[k] for k in ("width","height","length","seed"))
     hd=(w,h) in [(1280,736),(736,1280)] and n in (76,124,196,244)
-    if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in (76,124,196,244,362) or x.get("steps",8)!=8: raise ValueError("settings")
+    if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in ((73,124,192,243,362) if ref else (76,124,196,244,362)) or type(steps)!=int or steps not in (4,8) or x.get("quant","int8") not in ("int8","int4"): raise ValueError("settings")
     p=x["prompt"].strip()
-    if not 0<len(p)<=4000: raise ValueError("prompt")
+    if not 0<len(p)<=(12000 if ref else 4000): raise ValueError("prompt")
     prompt=tmp/"prompt.txt"
     prompt.write_text(p)
     args=["tela","render","--checkpoint",dit,"--quant","dit=int8","--quant","text=int8","--quant","vae-video-dec=int8",
-          "--lora",turbo+":1.0:branch","--sampler","euler","--cfg","1.0","--shift","6/3","--steps","8",
-          "--knots","1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
+          "--lora",turbo+":1.0:branch","--sampler","euler","--cfg","1.0","--shift","6/3","--steps",str(steps),
+          "--knots","1.0,0.947368,0.857143,0.666667,0.0" if steps==4 else "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
           "--frames",str(n),"--size",f"{w}x{h}","--seed",str(seed),"--audio","generate","--prompt","@"+str(prompt),"-o",str(tmp/"clip.mp4")]
-    if action!="h3_t2v_generate":
+    if ref:
+        refs=x.get("reference_images",[])
+        if not 2<=len(refs)<=3: raise ValueError("references")
+        mp=0.92 if x.get("ref_image_size")=="max" else w*h/1e6
+        for i,item in enumerate(refs):
+            target=tmp/f"ref{i}.png"
+            if item.get("image_url"): fetch(item["image_url"],target,16000000)
+            else:
+                data=base64.b64decode(item["image"],validate=True)
+                if not 0<len(data)<=16000000: raise ValueError("reference")
+                target.write_bytes(data)
+            args.extend(["--ref",f"{target}:{mp:.3f}mp"])
+    elif action!="h3_t2v_generate":
         for key,flag in [("image","first"),("last_frame","last")]:
             if flag=="last" and action!="h3_first_last_generate": break
             target=tmp/(flag+".png")
@@ -166,6 +180,43 @@ def benchmark_adapters(tmp,args):
             path.write_bytes(len(raw).to_bytes(8,"little")+raw+payload)
             args.extend(["--lora",f"{path}:0.1:branch"])
 
+EXTRA={
+    "fl4": [
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+        "c396a9a06f58399e9df9754b18299818d84a2ddd371724ba48fe4a41221437dc"
+    ],
+    "ref4": [
+        "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e/minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+        "b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d"
+    ],
+    "ref8": [
+        "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "6a56f41ab4229c9dd845b9501bbd475ee57e112d846cf2e819d534a1ae928c5a"
+    ],
+    "int4": [
+        "https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/resolve/8d84e5ea06fcb341efb78478c2f5a947452f34d9/dit/minimax-h3-ref2va-int4.safetensors",
+        "f058e417066074ff6d523c7ccfc839a5766b7721a78629d539b4881b71acff17"
+    ],
+    "int8": [
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779"
+    ]
+}
+
+def extra_path(key,folder):
+    url,digest=EXTRA[key]
+    dest=root/folder/url.split("/")[-1]
+    if not dest.exists():
+        tmp=dest.with_suffix(".partial")
+        try:
+            subprocess.run(["curl","--proto","=https","-fsSL","--retry","2","-o",str(tmp),url],check=True,timeout=650)
+            with tmp.open("rb") as f:
+                if hashlib.file_digest(f,"sha256").hexdigest()!=digest: raise ValueError("Model digest")
+            os.replace(tmp,dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return dest.name
+
 def int4_path():
     name="minimax-h3-fl2va-int4.safetensors"
     dest=root/"diffusion_models"/name
@@ -205,8 +256,16 @@ def handler(job):
         x=job["input"]
         if x.get("adapter_check") is True and not x.get("loras"):
             benchmark_adapters(tmp,args)
-        if x.get("quant")=="int4":
+        ref=x["action"]=="h3_ref2va_generate"
+        steps=x.get("steps",8)
+        if ref or steps==4:
+            key=("ref" if ref else "fl")+str(steps)
+            args[args.index("--lora")+1]=extra_path(key,"loras")+":1.0:branch"
+        if ref:
+            args[args.index(dit)]=extra_path(x.get("quant","int8"),"diffusion_models")
+        elif x.get("quant")=="int4":
             args[args.index(dit)]=int4_path()
+        if x.get("quant")=="int4":
             args[args.index("dit=int8")]="dit=w4a8"
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
