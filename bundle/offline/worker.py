@@ -290,14 +290,14 @@ def join_extension(path,src,d,audio,fit,seconds,ref):
     rate=int(43000/(d+seconds))
     sound="[0:a:0]" if audio else "anullsrc=r=48000:cl=stereo,"
     skip=0 if ref else 1
-    graph=(f"[0:v:0]{fit},fps=24,format=yuv420p,setpts=PTS-STARTPTS[v];"
-           f"[1:v:0]{fit},fps=24,trim=start_frame={skip}:end_frame={seconds*24+skip},format=yuv420p,setpts=PTS-STARTPTS[n];"
+    graph=(f"[0:v:0]{fit},fps=24,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame={round(d*24)},format=yuv420p,setpts=PTS-STARTPTS[v];"
+           f"[1:v:0]{fit},fps=24,tpad=stop_mode=clone:stop_duration=0.1,trim=start_frame={skip}:end_frame={seconds*24+skip},format=yuv420p,setpts=PTS-STARTPTS[n];"
            "[v][n]concat=n=2:v=1:a=0[out];"
            f"{sound}aresample=48000,apad,atrim=duration={d},asetpts=PTS-STARTPTS[a];"
            f"[1:a:0]aresample=48000,apad,atrim=duration={seconds+0.04},asetpts=PTS-STARTPTS[b];"
            "[a][b]acrossfade=d=0.04[mix]")
     media("-protocol_whitelist","file","-f","mov","-i",src,"-i",path,"-filter_complex",graph,
-          "-map","[out]","-map","[mix]","-c:v","libx264","-threads",4,"-preset","fast","-crf",18,
+          "-r",24,"-map","[out]","-map","[mix]","-c:v","libx264","-threads",4,"-preset","fast","-crf",18,
           "-maxrate",f"{rate}k","-bufsize",f"{rate}k","-c:a","aac","-b:a","128k","-movflags","+faststart",output)
     return output
 
