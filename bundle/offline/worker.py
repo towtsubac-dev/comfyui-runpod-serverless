@@ -116,7 +116,7 @@ def command(x,tmp):
     prompt=tmp/"prompt.txt"
     prompt.write_text(p)
     args=["tela","render","--checkpoint",dit,"--quant","dit=int8","--quant","text=int8","--quant","vae-video-dec=int8",
-          "--lora",turbo+":1.0:fold","--sampler","euler","--cfg","1.0","--shift","6/3","--steps","8",
+          "--lora",turbo+":1.0:branch","--sampler","euler","--cfg","1.0","--shift","6/3","--steps","8",
           "--knots","1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
           "--frames",str(n),"--size",f"{w}x{h}","--seed",str(seed),"--audio","generate","--prompt","@"+str(prompt),"-o",str(tmp/"clip.mp4")]
     if action!="h3_t2v_generate":
@@ -208,7 +208,6 @@ def handler(job):
         if x.get("quant")=="int4":
             args[args.index(dit)]=int4_path()
             args[args.index("dit=int8")]="dit=w4a8"
-            args[args.index(turbo+":1.0:fold")]=turbo+":1.0:branch"
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")

@@ -39,3 +39,12 @@ class BundleTest(unittest.TestCase):
                 for n in (76,124,196,244):
                     self.assertIn(str(n),worker.command(dict(hd,length=n),Path(folder)))
                 with self.assertRaises(ValueError):worker.command(dict(hd,length=362),Path(folder))
+
+    def test_branch_turbo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for mode in ("h3_generate","h3_t2v_generate","h3_first_last_generate"):
+                x=dict(action=mode,width=864,height=480,length=76,seed=42,
+                       prompt="boat",image="YWJj",last_frame="YWJj")
+                args=worker.command(x,Path(folder))
+                self.assertEqual(args[args.index("--lora")+1],worker.turbo+":1.0:branch")
+                self.assertEqual(args[args.index("--steps")+1],"8")
