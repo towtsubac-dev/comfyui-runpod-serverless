@@ -111,7 +111,7 @@ def command(x,tmp):
     steps=x.get("steps",8)
     if not ref and action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
     w,h,n,seed=(x[k] for k in ("width","height","length","seed"))
-    hd=(w,h) in [(1280,736),(736,1280)] and n in (76,124,196,244)
+    hd=(w,h) in [(1280,736),(736,1280)] and n in ((73,124,192,243) if ref else (76,124,196,244))
     if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in ((73,124,192,243,362) if ref else (76,124,196,244,362)) or type(steps)!=int or steps not in (4,8) or x.get("quant","int8") not in ("int8","int4"): raise ValueError("settings")
     p=x["prompt"].strip()
     if not 0<len(p)<=(12000 if ref else 4000): raise ValueError("prompt")
@@ -247,13 +247,70 @@ def finish_clip(tmp,x):
         output.replace(path)
     return path
 
+def media(*args):
+    subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-filter_complex_threads","2",*map(str,args)],check=True,timeout=160)
+
+def extension_input(x,tmp):
+    seconds=x["extend_seconds"]
+    method=x.get("continuation","i2v")
+    if type(seconds)!=int or seconds not in (3,5,8,10) or method not in ("i2v","ref2va"):
+        raise ValueError("extension settings")
+    src=tmp/"source.mp4"
+    if x.get("video_url"):
+        fetch(x["video_url"],src,20*1024**2)
+    else:
+        data=base64.b64decode(x["video"],validate=True)
+        if len(data)>20*1024**2: raise ValueError("video size")
+        src.write_bytes(data)
+    streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-protocol_whitelist","file","-f","mov","-show_streams","-of","json",str(src)],timeout=15))["streams"]
+    v=next(s for s in streams if s["codec_type"]=="video")
+    d=float(v["duration"])
+    if not 0.5<=d<=60 or v["width"]*v["height"]>8294400: raise ValueError("MP4 duration 0.5–60s, up to 4K")
+    w,h=x["width"],x["height"]
+    if (w,h) in ((1280,736),(736,1280)):
+        w,h=(1280,720) if w==1280 else (720,1280)
+    elif not all(type(i)==int and 256<=i<=1024 and i%16==0 for i in (w,h)) or w*h>786432:
+        raise ValueError("resolution")
+    fit=f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+    frames=[]
+    ref=method=="ref2va"
+    for i,offset in enumerate(([0.4,0] if ref else [0])):
+        file=tmp/f"tail{i}.png"
+        media("-protocol_whitelist","file","-f","mov","-ss",max(0,d-offset-1),"-i",src,"-t",min(1,d-offset),"-vf",fit,"-an","-update",1,file)
+        frames.append(base64.b64encode(file.read_bytes()).decode())
+    y=dict(x,action="h3_ref2va_generate" if ref else "h3_generate",
+           length=({3:73,5:124,8:192,10:243} if ref else {3:76,5:124,8:196,10:244})[seconds],
+           image=frames[-1],reference_images=[{"image":f} for f in frames])
+    if ref:
+        y["prompt"]="Continue the same shot from <Picture 1> to <Picture 2>, starting at <Picture 2>. "+x["prompt"]
+    return y,(src,d,any(s["codec_type"]=="audio" for s in streams),fit,seconds,ref)
+
+def join_extension(path,src,d,audio,fit,seconds,ref):
+    output=path.with_name("extended.mp4")
+    rate=int(43000/(d+seconds))
+    sound="[0:a:0]" if audio else "anullsrc=r=48000:cl=stereo,"
+    skip=0 if ref else 1
+    graph=(f"[0:v:0]{fit},fps=24,format=yuv420p,setpts=PTS-STARTPTS[v];"
+           f"[1:v:0]{fit},fps=24,trim=start_frame={skip}:end_frame={seconds*24+skip},format=yuv420p,setpts=PTS-STARTPTS[n];"
+           "[v][n]concat=n=2:v=1:a=0[out];"
+           f"{sound}aresample=48000,apad,atrim=duration={d},asetpts=PTS-STARTPTS[a];"
+           f"[1:a:0]aresample=48000,apad,atrim=duration={seconds+0.04},asetpts=PTS-STARTPTS[b];"
+           "[a][b]acrossfade=d=0.04[mix]")
+    media("-protocol_whitelist","file","-f","mov","-i",src,"-i",path,"-filter_complex",graph,
+          "-map","[out]","-map","[mix]","-c:v","libx264","-threads",4,"-preset","fast","-crf",18,
+          "-maxrate",f"{rate}k","-bufsize",f"{rate}k","-c:a","aac","-b:a","128k","-movflags","+faststart",output)
+    return output
+
 def handler(job):
     with tempfile.TemporaryDirectory() as folder:
         tmp=Path(folder)
-        args=command(job["input"],tmp)
+        x=job["input"]
+        join=None
+        if x.get("action")=="h3_extend_generate":
+            x,join=extension_input(x,tmp)
+        args=command(x,tmp)
         start=time.monotonic()
         hits=prepare()
-        x=job["input"]
         if x.get("adapter_check") is True and not x.get("loras"):
             benchmark_adapters(tmp,args)
         ref=x["action"]=="h3_ref2va_generate"
@@ -270,7 +327,7 @@ def handler(job):
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")
-        path=finish_clip(tmp,x)
+        path=join_extension(tmp/"clip.mp4",*join) if join else finish_clip(tmp,x)
         if path.stat().st_size>7000000: raise ValueError("Preview clip too large")
         probe=subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,width,height,nb_frames","-of","json",str(path)])
         return {"outputs":[{"type":"video","filename":path.name,"data":base64.b64encode(path.read_bytes()).decode()}],
