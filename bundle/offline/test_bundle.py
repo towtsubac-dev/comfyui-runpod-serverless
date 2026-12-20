@@ -34,6 +34,8 @@ class BundleTest(unittest.TestCase):
             x=dict(action="h3_t2v_generate",width=864,height=480,seed=123456,prompt="boat")
             for n in (76,124,196,244,362):
                 self.assertIn(str(n),worker.command(dict(x,length=n),Path(folder)))
-            hd=dict(x,width=1280,height=736)
-            worker.command(dict(hd,length=124),Path(folder))
-            with self.assertRaises(ValueError):worker.command(dict(hd,length=196),Path(folder))
+            for width,height in [(1280,736),(736,1280)]:
+                hd=dict(x,width=width,height=height)
+                for n in (76,124,196,244):
+                    self.assertIn(str(n),worker.command(dict(hd,length=n),Path(folder)))
+                with self.assertRaises(ValueError):worker.command(dict(hd,length=362),Path(folder))

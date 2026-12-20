@@ -109,7 +109,7 @@ def command(x,tmp):
     action=x["action"]
     if action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
     w,h,n,seed=(x[k] for k in ("width","height","length","seed"))
-    hd=(w,h) in [(1280,736),(736,1280)] and n in (76,124)
+    hd=(w,h) in [(1280,736),(736,1280)] and n in (76,124,196,244)
     if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in (76,124,196,244,362) or x.get("steps",8)!=8: raise ValueError("settings")
     p=x["prompt"].strip()
     if not 0<len(p)<=4000: raise ValueError("prompt")
@@ -188,8 +188,11 @@ def finish_clip(tmp,x):
     if hd or path.stat().st_size>6400000:
         output=tmp/"output.mp4"
         crop=["-vf","crop=1280:720" if x["width"]==1280 else "crop=720:1280"] if hd else []
+        # H3 pads the temporal grid. Trim both streams to the selected long HD duration.
+        duration={196:"8",244:"10"}.get(x["length"]) if hd else None
+        trim=["-t",duration] if duration else []
         rate=min(9000,int(46000/(x["length"]/24+1)))
-        subprocess.run(["ffmpeg","-v","error","-i",str(path),*crop,"-c:v","libx264","-threads","4","-preset","fast","-crf","18","-maxrate",f"{rate}k","-bufsize",f"{rate}k","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-movflags","+faststart",str(output)],check=True,timeout=150)
+        subprocess.run(["ffmpeg","-v","error","-i",str(path),*trim,*crop,"-c:v","libx264","-threads","4","-preset","fast","-crf","18","-maxrate",f"{rate}k","-bufsize",f"{rate}k","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-movflags","+faststart",str(output)],check=True,timeout=150)
         output.replace(path)
     return path
 
