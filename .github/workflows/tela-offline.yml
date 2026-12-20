@@ -1,0 +1,27 @@
+name: Test and publish offline Tela
+on:
+  push:
+    branches: [experiment/tela-h3]
+    paths: ['bundle/offline/**', '.github/workflows/tela-offline.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cp tela/models.json bundle/offline/
+          python -m unittest discover -s bundle/offline
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          mkdir -p layer/app layer/opt/h3
+          cp bundle/offline/worker.py layer/app/
+          cp bundle/offline/NOTICE tela/models.json layer/opt/h3/
+          curl --retry 4 -fsSL https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/01c176b85118f93cf8e9c9fece290f1c78e8b968/LICENSE -o layer/opt/h3/LICENSE
+          tar -C layer -czf worker.tar.gz app/worker.py opt/h3/NOTICE opt/h3/LICENSE opt/h3/models.json
+          repo=ghcr.io/towtsubac-dev/tela-h3
+          crane append --platform linux/amd64 -b "$repo:models-37ca94e8de144e000cede8482edbcfc81e6706c1" -f worker.tar.gz -t "$repo:offline-$GITHUB_SHA"
+          crane digest "$repo:offline-$GITHUB_SHA"
