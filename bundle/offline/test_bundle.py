@@ -58,3 +58,15 @@ class BundleTest(unittest.TestCase):
                 self.assertEqual(args.count("--ref"),2)
                 self.assertEqual(len(args[args.index("--knots")+1].split(",")),steps+1)
             with self.assertRaises(ValueError): worker.command(dict(x,steps=6),Path(folder))
+
+    def test_ref_preparation(self):
+        def resolve(key,folder):
+            self.assertTrue((worker.root/folder).is_dir())
+            return key
+        with tempfile.TemporaryDirectory() as d, patch.object(worker,"root",Path(d)), patch.object(worker,"extra_path",side_effect=resolve), patch.object(worker,"prepare_file",return_value="cached") as verify:
+            for steps,quant in [(8,"int8"),(4,"int4")]:
+                verify.reset_mock()
+                hits,models=worker.prepare(True,steps,quant)
+                self.assertEqual(models,{"checkpoint":quant,"turbo":"ref"+str(steps)})
+                self.assertEqual({call.args[0][0] for call in verify.call_args_list},{k for k in worker.spec["pins"] if k.startswith(("vae/","text_encoders/"))})
+            self.assertEqual(worker.prepare(),(len(worker.spec["pins"]),{}))

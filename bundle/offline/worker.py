@@ -54,17 +54,28 @@ def prepare_file(item):
     print("Verified bundled",name,round(time.monotonic()-start,2),"seconds")
     return "verified"
 
-def prepare():
+def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
     # Keep application model discovery and HF download paths identical.
     root.mkdir(parents=True,exist_ok=True)
     os.environ["TELA_MODELS"]=str(root)
     os.environ["HF_HUB_OFFLINE"]="1"
     print("Powered by MiniMax H3 | offline bundle")
     items=sorted(spec["pins"].items(),key=lambda x: not x[0].startswith(("text_encoders/","diffusion_models/")))
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    extras={}
+    if ref:
+        items=[item for item in items if not item[0].startswith("diffusion_models/")
+               and (diagnostic or not item[0].startswith("loras/"))]
+        for folder in ("diffusion_models","loras"):
+            (root/folder).mkdir(exist_ok=True)
+        print("Ref2VA only: skipping FL2VA checkpoint",flush=True)
+    with ThreadPoolExecutor(max_workers=3 if ref else 2) as pool:
+        if ref:
+            extras["checkpoint"]=pool.submit(extra_path,quant,"diffusion_models")
+            extras["turbo"]=pool.submit(extra_path,"ref"+str(steps),"loras")
         states=list(pool.map(prepare_file,items))
+        resolved={key:future.result() for key,future in extras.items()}
     print("Verified cache hits",states.count("cached"),"of",len(items))
-    return states.count("cached")
+    return states.count("cached"),resolved
 
 def storage_host(url):
     u=urlparse(url)
@@ -204,6 +215,7 @@ EXTRA={
 }
 
 def extra_path(key,folder):
+    started=time.monotonic()
     url,digest=EXTRA[key]
     dest=root/folder/url.split("/")[-1]
     if not dest.exists():
@@ -215,6 +227,7 @@ def extra_path(key,folder):
             os.replace(tmp,dest)
         finally:
             tmp.unlink(missing_ok=True)
+    print("Ready",key,round(time.monotonic()-started,2),"seconds",flush=True)
     return dest.name
 
 def int4_path():
@@ -310,16 +323,17 @@ def handler(job):
             x,join=extension_input(x,tmp)
         args=command(x,tmp)
         start=time.monotonic()
-        hits=prepare()
-        if x.get("adapter_check") is True and not x.get("loras"):
-            benchmark_adapters(tmp,args)
         ref=x["action"]=="h3_ref2va_generate"
         steps=x.get("steps",8)
+        diagnostic=x.get("adapter_check") is True and not x.get("loras")
+        hits,models=prepare(ref,steps,x.get("quant","int8"),diagnostic)
+        if diagnostic:
+            benchmark_adapters(tmp,args)
         if ref or steps==4:
-            key=("ref" if ref else "fl")+str(steps)
-            args[args.index("--lora")+1]=extra_path(key,"loras")+":1.0:branch"
+            adapter=models["turbo"] if ref else extra_path("fl4","loras")
+            args[args.index("--lora")+1]=adapter+":1.0:branch"
         if ref:
-            args[args.index(dit)]=extra_path(x.get("quant","int8"),"diffusion_models")
+            args[args.index(dit)]=models["checkpoint"]
         elif x.get("quant")=="int4":
             args[args.index(dit)]=int4_path()
         if x.get("quant")=="int4":
