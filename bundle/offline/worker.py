@@ -205,6 +205,7 @@ def handler(job):
         if x.get("quant")=="int4":
             args[args.index(dit)]=int4_path()
             args[args.index("dit=int8")]="dit=w4a8"
+            args[args.index(turbo+":1.0:fold")]=turbo+":1.0:branch"
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")
