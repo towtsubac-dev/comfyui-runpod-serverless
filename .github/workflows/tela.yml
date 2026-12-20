@@ -1,0 +1,18 @@
+name: Build isolated Tela H3
+on:
+  push:
+    branches: [experiment/tela-h3]
+    paths: ['tela/**', '.github/workflows/tela.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=ghcr.io/towtsubac-dev/tela-h3:$GITHUB_SHA
+          docker build -t "$image" tela
+          docker push "$image"
