@@ -24,36 +24,37 @@ def storage_host(url):
         raise ValueError("Unapproved storage")
     return u.hostname
 
-def fetch(url,path,limit):
+def fetch(url,path,limit,lora_id=None):
     import requests
+    from lora_url_policy import lora_source, open_signed_lora
     host=storage_host(url)
-    hf=bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}\.s3\.hf\.co",host))
-    if hf:
-        if (path.suffix!=".safetensors" or not re.fullmatch(
-                r"/[a-z0-9][a-z0-9-]{0,63}/loras/library/[a-z0-9][a-z0-9_-]{0,63}\.safetensors",
-                urlparse(url).path)):
-            raise ValueError("Invalid Hugging Face LoRA path")
-    elif not host.endswith((".r2.cloudflarestorage.com",".amazonaws.com",".runpod.io")):
-        raise ValueError("Unapproved storage")
+    if lora_id is not None:
+        if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}",lora_id):
+            raise ValueError("Invalid LoRA ID")
+        provider=lora_source(url,lora_id)
+        source=open_signed_lora(url,provider)
+        label="LoRA "+provider
+    else:
+        if not host.endswith((".r2.cloudflarestorage.com",".amazonaws.com",".runpod.io")):
+            raise ValueError("Unapproved frame storage")
+        label="Frame"
     try:
-        for hop in range(4):
-            with requests.get(url,stream=True,allow_redirects=False,timeout=(8,60)) as r:
-                if hf and r.status_code in (301,302,303,307,308):
-                    url=r.headers["Location"]
-                    dest=storage_host(url)
-                    if dest not in (host,"cas-bridge.xethub.hf.co","huggingface.co",
-                                     "cdn-lfs.hf.co","cdn-lfs-us-1.hf.co","cdn-lfs-eu-1.hf.co"):
-                        raise ValueError()
-                    continue
-                if r.status_code!=200: raise ValueError()
-                with path.open("wb") as f:
-                    for chunk in r.iter_content(1048576):
-                        if f.tell()+len(chunk)>limit: raise ValueError()
-                        f.write(chunk)
-                return
-        raise ValueError()
-    except Exception:
-        raise ValueError("Signed file download failed") from None
+        if lora_id is None:
+            source=requests.get(url,stream=True,allow_redirects=False,timeout=(8,60))
+        with source as r:
+            if r.status_code!=200:
+                raise ValueError(f"{label} HTTP {r.status_code}")
+            with path.open("wb") as f:
+                for chunk in r.iter_content(1048576):
+                    if f.tell()+len(chunk)>limit:
+                        raise ValueError(f"{label} exceeds registered size")
+                    f.write(chunk)
+                if lora_id is not None and f.tell()!=limit:
+                    raise ValueError(f"{label} incomplete transfer")
+    except requests.RequestException as exc:
+        raise ValueError(f"{label} download {type(exc).__name__}") from None
+    except OSError as exc:
+        raise ValueError(f"{label} local write error {exc.errno}") from None
 
 def command(x,tmp):
     action=x["action"]
@@ -87,7 +88,7 @@ def command(x,tmp):
         size=meta["size"]
         if not -1.5<=s<=1.5 or not 0<size<=2147483648 or not re.fullmatch("[0-9a-f]{64}",meta["sha256"]): raise ValueError("LoRA metadata")
         target=tmp/f"adapter{i}.safetensors"
-        fetch(meta["url"],target,size)
+        fetch(meta["url"],target,size,meta["id"])
         with target.open("rb") as f:
             if target.stat().st_size!=size or hashlib.file_digest(f,"sha256").hexdigest()!=meta["sha256"]: raise ValueError("LoRA digest")
         args.extend(["--lora",f"{target}:{s}:branch"])
