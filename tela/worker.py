@@ -1,21 +1,54 @@
 import base64, hashlib, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 from urllib.parse import urlparse
-from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
 
 spec=json.loads(Path(__file__).with_name("models.json").read_text())
 root=Path(os.getenv("TELA_MODELS","/models"))
 dit,turbo=[Path(p).name for p in spec["pins"] if p.startswith(("diffusion_models/","loras/"))]
 
-@lru_cache(maxsize=1)
-def prepare():
+def identity(path,digest):
+    st=path.stat()
+    return [digest,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
+
+def prepare_file(item):
     from huggingface_hub import hf_hub_download
-    for name,digest in spec["pins"].items():
-        print("Loading",name)
-        path=hf_hub_download("Comfy-Org/MiniMax-H3",name,revision=spec["rev"],local_dir=root)
-        with open(path,"rb") as f:
-            if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
-                raise ValueError("Model digest mismatch")
+    name,digest=item
+    path=root/name
+    marker=path.with_suffix(".verified.json")
+    start=time.monotonic()
+    try:
+        if json.loads(marker.read_text())==identity(path,digest):
+            return "cached"
+    except (OSError,ValueError):
+        pass
+    # An incomplete download is never published as a verified model.
+    for attempt in range(2):
+        if attempt or not path.is_file():
+            hf_hub_download("Comfy-Org/MiniMax-H3",name,revision=spec["rev"],
+                            local_dir=root,force_download=bool(attempt))
+        before=identity(path,digest)
+        with path.open("rb") as f:
+            actual=hashlib.file_digest(f,"sha256").hexdigest()
+        if actual==digest and before==identity(path,digest):
+            with tempfile.NamedTemporaryFile("w",dir=path.parent,delete=False) as f:
+                json.dump(before,f)
+            os.replace(f.name,marker)
+            print("Verified",name,round(time.monotonic()-start,2),"seconds")
+            return "verified"
+        path.unlink(missing_ok=True)
+    raise ValueError("Model digest mismatch: "+name)
+
+def prepare():
+    # Keep application model discovery and HF download paths identical.
+    root.mkdir(parents=True,exist_ok=True)
+    os.environ["TELA_MODELS"]=str(root)
+    os.environ.setdefault("HF_XET_CHUNK_CACHE_SIZE_BYTES","0")
+    items=sorted(spec["pins"].items(),key=lambda x: not x[0].startswith(("text_encoders/","diffusion_models/")))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        states=list(pool.map(prepare_file,items))
+    print("Verified cache hits",states.count("cached"),"of",len(items))
+    return states.count("cached")
 
 def storage_host(url):
     u=urlparse(url)
@@ -99,7 +132,7 @@ def handler(job):
         tmp=Path(folder)
         args=command(job["input"],tmp)
         start=time.monotonic()
-        prepare()
+        hits=prepare()
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")
@@ -107,7 +140,7 @@ def handler(job):
         if path.stat().st_size>7000000: raise ValueError("Preview clip too large")
         probe=subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,width,height,nb_frames","-of","json",str(path)])
         return {"outputs":[{"type":"video","filename":path.name,"data":base64.b64encode(path.read_bytes()).decode()}],
-                "streams":json.loads(probe)["streams"],"load_s":ready-start,"render_s":time.monotonic()-ready}
+                "streams":json.loads(probe)["streams"],"cached_models":hits,"load_s":ready-start,"render_s":time.monotonic()-ready}
 
 if __name__=="__main__":
     import runpod

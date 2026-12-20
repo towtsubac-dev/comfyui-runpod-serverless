@@ -51,3 +51,28 @@ class Test(unittest.TestCase):
             get.side_effect=__import__("requests").Timeout(url)
             with self.assertRaisesRegex(ValueError,"^LoRA huggingface download Timeout$"):
                 worker.fetch(url,target,3,"style_1")
+
+    def test_verified_cache(self):
+        pins={f"vae/test{i}.safetensors":hashlib.sha256(b"abc").hexdigest() for i in range(3)}
+        with tempfile.TemporaryDirectory() as d, patch.object(worker,"root",Path(d)), patch.dict(worker.spec,{"pins":pins}), patch.dict(worker.os.environ), patch("huggingface_hub.hf_hub_download") as download:
+            def create(repo,name,local_dir,**kwargs):
+                path=local_dir/name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"abc")
+            download.side_effect=create
+            self.assertEqual(worker.prepare(),0)
+            self.assertEqual(worker.prepare(),3)
+            self.assertEqual(download.call_count,3)
+            path=Path(d)/next(iter(pins))
+            path.write_bytes(b"xyz")
+            self.assertEqual(worker.prepare(),2)
+            self.assertEqual(path.read_bytes(),b"abc")
+            path.unlink()
+            self.assertEqual(worker.prepare(),2)
+            path.with_suffix(".verified.json").write_text("broken")
+            self.assertEqual(worker.prepare(),2)
+            self.assertEqual(download.call_count,5)
+            path.unlink()
+            download.side_effect=lambda repo,name,**kwargs:path.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError,"digest mismatch"):
+                worker.prepare()
