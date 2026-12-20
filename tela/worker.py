@@ -17,17 +17,41 @@ def prepare():
             if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
                 raise ValueError("Model digest mismatch")
 
+def storage_host(url):
+    u=urlparse(url)
+    if (u.scheme!="https" or u.port not in (None,443) or u.username is not None
+            or "\\" in u.netloc or u.fragment or not u.hostname):
+        raise ValueError("Unapproved storage")
+    return u.hostname
+
 def fetch(url,path,limit):
     import requests
-    u=urlparse(url)
-    if u.scheme!="https" or not (u.hostname or "").endswith((".r2.cloudflarestorage.com",".amazonaws.com",".runpod.io")) or u.port not in (None,443):
+    host=storage_host(url)
+    hf=bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}\.s3\.hf\.co",host))
+    if hf:
+        if (path.suffix!=".safetensors" or not re.fullmatch(
+                r"/[a-z0-9][a-z0-9-]{0,63}/loras/library/[a-z0-9][a-z0-9_-]{0,63}\.safetensors",
+                urlparse(url).path)):
+            raise ValueError("Invalid Hugging Face LoRA path")
+    elif not host.endswith((".r2.cloudflarestorage.com",".amazonaws.com",".runpod.io")):
         raise ValueError("Unapproved storage")
     try:
-        with requests.get(url,stream=True,allow_redirects=False,timeout=(8,60)) as r,path.open("wb") as f:
-            if r.status_code!=200: raise ValueError()
-            for chunk in r.iter_content(1048576):
-                if f.tell()+len(chunk)>limit: raise ValueError()
-                f.write(chunk)
+        for hop in range(4):
+            with requests.get(url,stream=True,allow_redirects=False,timeout=(8,60)) as r:
+                if hf and r.status_code in (301,302,303,307,308):
+                    url=r.headers["Location"]
+                    dest=storage_host(url)
+                    if dest not in (host,"cas-bridge.xethub.hf.co","huggingface.co",
+                                     "cdn-lfs.hf.co","cdn-lfs-us-1.hf.co","cdn-lfs-eu-1.hf.co"):
+                        raise ValueError()
+                    continue
+                if r.status_code!=200: raise ValueError()
+                with path.open("wb") as f:
+                    for chunk in r.iter_content(1048576):
+                        if f.tell()+len(chunk)>limit: raise ValueError()
+                        f.write(chunk)
+                return
+        raise ValueError()
     except Exception:
         raise ValueError("Signed file download failed") from None
 
