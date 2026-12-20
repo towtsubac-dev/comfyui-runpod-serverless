@@ -109,7 +109,8 @@ def command(x,tmp):
     action=x["action"]
     if action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
     w,h,n,seed=(x[k] for k in ("width","height","length","seed"))
-    if not all(type(v)==int for v in (w,h,n,seed)) or not all(256<=v<=1024 and v%16==0 for v in (w,h)) or w*h>786432 or not 0<=seed<2**32 or n not in (76,124) or x.get("steps",8)!=8: raise ValueError("settings")
+    hd=(w,h) in [(1280,736),(736,1280)] and n in (76,124)
+    if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in (76,124,196,244,362) or x.get("steps",8)!=8: raise ValueError("settings")
     p=x["prompt"].strip()
     if not 0<len(p)<=4000: raise ValueError("prompt")
     prompt=tmp/"prompt.txt"
@@ -143,16 +144,71 @@ def command(x,tmp):
         args.extend(["--lora",f"{target}:{s}:branch"])
     return args
 
+def benchmark_adapters(tmp,args):
+    # Extract real disjoint layer groups only for an explicit diagnostic job.
+    with (root/"loras"/turbo).open("rb") as f:
+        length=int.from_bytes(f.read(8),"little")
+        header=json.loads(f.read(length))
+        for i in (0,1):
+            tensors={}
+            payload=bytearray()
+            for key,info in header.items():
+                if not key.startswith(f"diffusion_model.blocks.{i}.attn.out_proj."): continue
+                a,b=info["data_offsets"]
+                f.seek(8+length+a)
+                pos=len(payload)
+                payload.extend(f.read(b-a))
+                tensors[key]={**info,"data_offsets":[pos,len(payload)]}
+            if len(tensors)<2: raise RuntimeError("Missing test tensors")
+            raw=json.dumps(tensors).encode()
+            raw+=b" "*(-len(raw)%8)
+            path=tmp/f"test{i}.safetensors"
+            path.write_bytes(len(raw).to_bytes(8,"little")+raw+payload)
+            args.extend(["--lora",f"{path}:0.1:branch"])
+
+def int4_path():
+    name="minimax-h3-fl2va-int4.safetensors"
+    dest=root/"diffusion_models"/name
+    if not dest.exists():
+        url="https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/resolve/8d84e5ea06fcb341efb78478c2f5a947452f34d9/dit/"+name
+        tmp=dest.with_suffix(".partial")
+        try:
+            subprocess.run(["curl","--proto","=https","-fsSL","--retry","2","-o",str(tmp),url],check=True,timeout=550)
+            with tmp.open("rb") as f:
+                if hashlib.file_digest(f,"sha256").hexdigest()!="6ec95525090051baf6f2611c8ded5829141aea41534d50f51641f0c3ec36646c":
+                    raise ValueError("INT4 digest")
+            os.replace(tmp,dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return name
+
+def finish_clip(tmp,x):
+    path=tmp/"clip.mp4"
+    hd=max(x["width"],x["height"])==1280
+    if hd or path.stat().st_size>6400000:
+        output=tmp/"output.mp4"
+        crop=["-vf","crop=1280:720" if x["width"]==1280 else "crop=720:1280"] if hd else []
+        rate=min(9000,int(46000/(x["length"]/24+1)))
+        subprocess.run(["ffmpeg","-v","error","-i",str(path),*crop,"-c:v","libx264","-threads","4","-preset","fast","-crf","18","-maxrate",f"{rate}k","-bufsize",f"{rate}k","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-movflags","+faststart",str(output)],check=True,timeout=150)
+        output.replace(path)
+    return path
+
 def handler(job):
     with tempfile.TemporaryDirectory() as folder:
         tmp=Path(folder)
         args=command(job["input"],tmp)
         start=time.monotonic()
         hits=prepare()
+        x=job["input"]
+        if x.get("adapter_check") is True and not x.get("loras"):
+            benchmark_adapters(tmp,args)
+        if x.get("quant")=="int4":
+            args[args.index(dit)]=int4_path()
+            args[args.index("dit=int8")]="dit=w4a8"
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")
-        path=tmp/"clip.mp4"
+        path=finish_clip(tmp,x)
         if path.stat().st_size>7000000: raise ValueError("Preview clip too large")
         probe=subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,width,height,nb_frames","-of","json",str(path)])
         return {"outputs":[{"type":"video","filename":path.name,"data":base64.b64encode(path.read_bytes()).decode()}],

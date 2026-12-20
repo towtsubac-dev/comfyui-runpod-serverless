@@ -28,3 +28,12 @@ class BundleTest(unittest.TestCase):
             with self.assertRaises(ValueError):worker.prepare_file(item)
             target.write_bytes(b"abcdef")
             self.assertEqual(worker.prepare_file(item),"verified")
+
+    def test_modes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            x=dict(action="h3_t2v_generate",width=864,height=480,seed=123456,prompt="boat")
+            for n in (76,124,196,244,362):
+                self.assertIn(str(n),worker.command(dict(x,length=n),Path(folder)))
+            hd=dict(x,width=1280,height=736)
+            worker.command(dict(hd,length=124),Path(folder))
+            with self.assertRaises(ValueError):worker.command(dict(hd,length=196),Path(folder))
