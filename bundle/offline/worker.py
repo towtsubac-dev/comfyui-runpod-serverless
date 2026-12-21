@@ -214,19 +214,41 @@ EXTRA={
     ]
 }
 
+def stream_model(url,dest,digest):
+    # Only called with pinned Hugging Face URLs. Never publish a partial file.
+    tmp=dest.with_suffix(".partial")
+    deadline=time.monotonic()+650
+    try:
+        for attempt in range(3):
+            remaining=int(deadline-time.monotonic())
+            if remaining<1: raise TimeoutError("Model download")
+            sha=hashlib.sha256()
+            with subprocess.Popen(["curl","--proto","=https","--proto-redir","=https",
+                                   "--max-time",str(remaining),"-fsSL",url],
+                                  stdout=subprocess.PIPE) as proc:
+                try:
+                    with tmp.open("wb") as out:
+                        while chunk:=proc.stdout.read(4*1024*1024):
+                            out.write(chunk)
+                            sha.update(chunk)
+                except BaseException:
+                    proc.kill()
+                    raise
+                code=proc.wait()
+            if not code: break
+            if attempt==2: raise RuntimeError(f"Model download failed: curl {code}")
+            time.sleep(2**attempt)
+        if sha.hexdigest()!=digest: raise ValueError("Model digest")
+        os.replace(tmp,dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 def extra_path(key,folder):
     started=time.monotonic()
     url,digest=EXTRA[key]
     dest=root/folder/url.split("/")[-1]
     if not dest.exists():
-        tmp=dest.with_suffix(".partial")
-        try:
-            subprocess.run(["curl","--proto","=https","-fsSL","--retry","2","-o",str(tmp),url],check=True,timeout=650)
-            with tmp.open("rb") as f:
-                if hashlib.file_digest(f,"sha256").hexdigest()!=digest: raise ValueError("Model digest")
-            os.replace(tmp,dest)
-        finally:
-            tmp.unlink(missing_ok=True)
+        stream_model(url,dest,digest)
     print("Ready",key,round(time.monotonic()-started,2),"seconds",flush=True)
     return dest.name
 

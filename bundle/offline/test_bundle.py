@@ -70,3 +70,17 @@ class BundleTest(unittest.TestCase):
                 self.assertEqual(models,{"checkpoint":quant,"turbo":"ref"+str(steps)})
                 self.assertEqual({call.args[0][0] for call in verify.call_args_list},{k for k in worker.spec["pins"] if k.startswith(("vae/","text_encoders/"))})
             self.assertEqual(worker.prepare(),(len(worker.spec["pins"]),{}))
+
+    def test_stream_model(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(worker.subprocess,"Popen") as start, patch.object(worker.time,"sleep"):
+            dest=Path(d)/"ref.safetensors"
+            proc=start.return_value.__enter__.return_value
+            proc.stdout.read.side_effect=[b"partial",b"",b"ab",b"c",b"",b"bad",b""]
+            proc.wait.side_effect=[18,0,0]
+            digest=hashlib.sha256(b"abc").hexdigest()
+            worker.stream_model("https://huggingface.co/test",dest,digest)
+            self.assertEqual(dest.read_bytes(),b"abc")
+            with self.assertRaises(ValueError):
+                worker.stream_model("https://huggingface.co/test",dest,digest)
+            self.assertEqual(dest.read_bytes(),b"abc")
+            self.assertFalse(dest.with_suffix(".partial").exists())
