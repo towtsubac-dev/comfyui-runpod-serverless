@@ -84,3 +84,18 @@ class BundleTest(unittest.TestCase):
                 worker.stream_model("https://huggingface.co/test",dest,digest)
             self.assertEqual(dest.read_bytes(),b"abc")
             self.assertFalse(dest.with_suffix(".partial").exists())
+
+    def test_lazy_fl_cache(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(worker,"root",Path(d)), patch.object(worker,"parts_root",Path(d)/"parts"):
+            name="diffusion_models/"+worker.dit
+            item=(name,worker.spec["pins"][name])
+            def fake(url,path,digest):
+                self.assertTrue(url.endswith(worker.spec["rev"]+"/"+name))
+                path.write_bytes(b"cached")
+            with patch.object(worker,"stream_model",side_effect=fake) as download:
+                self.assertEqual(worker.prepare_file(item),"verified")
+                self.assertEqual(worker.prepare_file(item),"cached")
+                download.assert_called_once()
+            with patch.object(worker,"prepare_file",return_value="cached") as verify:
+                worker.prepare(False,4,"int4")
+                self.assertEqual(verify.call_count,3)

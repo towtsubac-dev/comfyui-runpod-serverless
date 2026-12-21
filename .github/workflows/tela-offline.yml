@@ -23,5 +23,6 @@ jobs:
           curl --retry 4 -fsSL https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/01c176b85118f93cf8e9c9fece290f1c78e8b968/LICENSE -o layer/opt/h3/LICENSE
           tar -C layer -czf worker.tar.gz app/worker.py opt/h3/NOTICE opt/h3/LICENSE opt/h3/models.json
           repo=ghcr.io/towtsubac-dev/tela-h3
-          crane append --platform linux/amd64 -b "$repo:models-37ca94e8de144e000cede8482edbcfc81e6706c1" -f worker.tar.gz -t "$repo:offline-$GITHUB_SHA"
+          (cd bundle/offline && go mod init shared && go get github.com/google/go-containerregistry@v0.20.6 && go mod tidy && go run shared.go)
+          crane append --platform linux/amd64 -b "$repo:shared-$GITHUB_SHA" -f worker.tar.gz -t "$repo:offline-$GITHUB_SHA"
           crane digest "$repo:offline-$GITHUB_SHA"

@@ -26,8 +26,11 @@ def prepare_file(item):
     parts=sorted((parts_root/name).parent.glob(path.name+".part*"))
     path.parent.mkdir(parents=True,exist_ok=True)
     if not parts and not path.exists():
-        raise RuntimeError("Bundled file missing: "+name)
-    if parts:
+        if not name.startswith(("diffusion_models/","loras/")) or spec["pins"].get(name)!=digest:
+            raise RuntimeError("Bundled file missing: "+name)
+        url="https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/"+spec["rev"]+"/"+name
+        stream_model(url,path,digest)
+    elif parts:
         tmp=path.with_suffix(".assembling")
         sha=hashlib.sha256()
         try:
@@ -51,7 +54,7 @@ def prepare_file(item):
     with tempfile.NamedTemporaryFile("w",dir=path.parent,delete=False) as f:
         json.dump(identity(path,digest),f)
     os.replace(f.name,marker)
-    print("Verified bundled",name,round(time.monotonic()-start,2),"seconds")
+    print("Verified model",name,round(time.monotonic()-start,2),"seconds")
     return "verified"
 
 def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
@@ -59,16 +62,20 @@ def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
     root.mkdir(parents=True,exist_ok=True)
     os.environ["TELA_MODELS"]=str(root)
     os.environ["HF_HUB_OFFLINE"]="1"
-    print("Powered by MiniMax H3 | offline bundle")
+    print("Powered by MiniMax H3 | shared encoder bundle")
     items=sorted(spec["pins"].items(),key=lambda x: not x[0].startswith(("text_encoders/","diffusion_models/")))
     extras={}
+    for folder in ("diffusion_models","loras"):
+        (root/folder).mkdir(exist_ok=True)
+    if not ref:
+        items=[item for item in items if not (
+            (quant=="int4" and item[0].startswith("diffusion_models/")) or
+            (steps==4 and not diagnostic and item[0].startswith("loras/")))]
     if ref:
         items=[item for item in items if not item[0].startswith("diffusion_models/")
                and (diagnostic or not item[0].startswith("loras/"))]
-        for folder in ("diffusion_models","loras"):
-            (root/folder).mkdir(exist_ok=True)
         print("Ref2VA only: skipping FL2VA checkpoint",flush=True)
-    with ThreadPoolExecutor(max_workers=3 if ref else 2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         if ref:
             extras["checkpoint"]=pool.submit(extra_path,quant,"diffusion_models")
             extras["turbo"]=pool.submit(extra_path,"ref"+str(steps),"loras")
