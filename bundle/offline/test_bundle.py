@@ -99,3 +99,15 @@ class BundleTest(unittest.TestCase):
             with patch.object(worker,"prepare_file",return_value="cached") as verify:
                 worker.prepare(False,4,"int4")
                 self.assertEqual(verify.call_count,3)
+
+    def test_eros_preview(self):
+        with tempfile.TemporaryDirectory() as d:
+            x=dict(model="erosmax",width=864,height=480,length=73,seed=42,steps=8,prompt="boat",image="YWJj")
+            for action in ("h3_generate","h3_t2v_generate"):
+                args=worker.command(dict(x,action=action),Path(d))
+                self.assertNotIn("--lora",args)
+                self.assertNotIn("--knots",args)
+                self.assertIn("res_multistep",args)
+                self.assertIn("12/3",args)
+                self.assertEqual("--first-frame" in args,action=="h3_generate")
+            with self.assertRaises(ValueError):worker.command(dict(x,action="h3_generate",steps=4),Path(d))

@@ -57,7 +57,7 @@ def prepare_file(item):
     print("Verified model",name,round(time.monotonic()-start,2),"seconds")
     return "verified"
 
-def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
+def prepare(ref=False,steps=8,quant="int8",diagnostic=False,eros=False):
     # Keep application model discovery and HF download paths identical.
     root.mkdir(parents=True,exist_ok=True)
     os.environ["TELA_MODELS"]=str(root)
@@ -67,7 +67,9 @@ def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
     extras={}
     for folder in ("diffusion_models","loras"):
         (root/folder).mkdir(exist_ok=True)
-    if not ref:
+    if eros:
+        items=[item for item in items if item[0].startswith(("text_encoders/","vae/"))]
+    elif not ref:
         items=[item for item in items if not (
             (quant=="int4" and item[0].startswith("diffusion_models/")) or
             (steps==4 and not diagnostic and item[0].startswith("loras/")))]
@@ -76,7 +78,9 @@ def prepare(ref=False,steps=8,quant="int8",diagnostic=False):
                and (diagnostic or not item[0].startswith("loras/"))]
         print("Ref2VA only: skipping FL2VA checkpoint",flush=True)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        if ref:
+        if eros:
+            extras["checkpoint"]=pool.submit(extra_path,"eros","diffusion_models")
+        elif ref:
             extras["checkpoint"]=pool.submit(extra_path,quant,"diffusion_models")
             extras["turbo"]=pool.submit(extra_path,"ref"+str(steps),"loras")
         states=list(pool.map(prepare_file,items))
@@ -125,12 +129,16 @@ def fetch(url,path,limit,lora_id=None):
 
 def command(x,tmp):
     action=x["action"]
+    eros=x.get("model")=="erosmax"
+    if eros and (action not in ("h3_t2v_generate","h3_generate") or x.get("steps",8)!=8
+                 or x.get("quant","int8")!="int8" or x.get("adapter_check") or x.get("loras")):
+        raise ValueError("ErosMax preview: T2V/I2V INT8 8 steps only")
     ref=action=="h3_ref2va_generate"
     steps=x.get("steps",8)
     if not ref and action not in ("h3_t2v_generate","h3_generate","h3_first_last_generate"): raise ValueError("action")
     w,h,n,seed=(x[k] for k in ("width","height","length","seed"))
-    hd=(w,h) in [(1280,736),(736,1280)] and n in ((73,124,192,243) if ref else (76,124,196,244))
-    if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in ((73,124,192,243,362) if ref else (76,124,196,244,362)) or type(steps)!=int or steps not in (4,8) or x.get("quant","int8") not in ("int8","int4"): raise ValueError("settings")
+    hd=(w,h) in [(1280,736),(736,1280)] and n in ((73,124,192,243) if ref or eros else (76,124,196,244))
+    if not all(type(v)==int for v in (w,h,n,seed)) or not (hd or (all(256<=v<=1024 and v%16==0 for v in (w,h)) and w*h<=786432)) or not 0<=seed<2**32 or n not in ((73,124,192,243,362) if ref or eros else (76,124,196,244,362)) or type(steps)!=int or steps not in (4,8) or x.get("quant","int8") not in ("int8","int4"): raise ValueError("settings")
     p=x["prompt"].strip()
     if not 0<len(p)<=(12000 if ref else 4000): raise ValueError("prompt")
     prompt=tmp/"prompt.txt"
@@ -139,6 +147,10 @@ def command(x,tmp):
           "--lora",turbo+":1.0:branch","--sampler","euler","--cfg","1.0","--shift","6/3","--steps",str(steps),
           "--knots","1.0,0.947368,0.857143,0.666667,0.0" if steps==4 else "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
           "--frames",str(n),"--size",f"{w}x{h}","--seed",str(seed),"--audio","generate","--prompt","@"+str(prompt),"-o",str(tmp/"clip.mp4")]
+    if eros:
+        # ErosMax has Turbo merged. Use the checkpoint's 12/3 schedule.
+        args[args.index("--lora"):args.index("--frames")]=[
+            "--sampler","res_multistep","--cfg","1.0","--shift","12/3","--steps","8"]
     if ref:
         refs=x.get("reference_images",[])
         if not 2<=len(refs)<=3: raise ValueError("references")
@@ -199,6 +211,8 @@ def benchmark_adapters(tmp,args):
             args.extend(["--lora",f"{path}:0.1:branch"])
 
 EXTRA={
+    "eros":["https://huggingface.co/TenStrip/10Eros-Max/resolve/86b73ae46fe21a583d142b6d41d3889ad324d5ee/10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+            "776194990379ecaf81f8c56925164894f78f3ab27d905c23d85c1164f20ec5bc"],
     "fl4": [
         "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
         "c396a9a06f58399e9df9754b18299818d84a2ddd371724ba48fe4a41221437dc"
@@ -348,6 +362,8 @@ def handler(job):
         tmp=Path(folder)
         x=job["input"]
         join=None
+        eros=x.get("model")=="erosmax"
+        if eros and x.get("action")=="h3_extend_generate": raise ValueError("ErosMax extension unsupported")
         if x.get("action")=="h3_extend_generate":
             x,join=extension_input(x,tmp)
         args=command(x,tmp)
@@ -355,13 +371,13 @@ def handler(job):
         ref=x["action"]=="h3_ref2va_generate"
         steps=x.get("steps",8)
         diagnostic=x.get("adapter_check") is True and not x.get("loras")
-        hits,models=prepare(ref,steps,x.get("quant","int8"),diagnostic)
+        hits,models=prepare(ref,steps,x.get("quant","int8"),diagnostic,eros)
         if diagnostic:
             benchmark_adapters(tmp,args)
         if ref or steps==4:
             adapter=models["turbo"] if ref else extra_path("fl4","loras")
             args[args.index("--lora")+1]=adapter+":1.0:branch"
-        if ref:
+        if ref or eros:
             args[args.index(dit)]=models["checkpoint"]
         elif x.get("quant")=="int4":
             args[args.index(dit)]=int4_path()
