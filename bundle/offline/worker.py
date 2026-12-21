@@ -127,9 +127,45 @@ def fetch(url,path,limit,lora_id=None):
     except OSError as exc:
         raise ValueError(f"{label} local write error {exc.errno}") from None
 
+def eros_profile(x):
+    # Baseline is available only for the fixed, synthetic performance fixture.
+    return ("branch","off") if x.get("eros_bench")=="baseline" else ("fold","on")
+
+def eros_fixture(tmp,args,mode):
+    # Five deterministic BF16 adapters for measuring kernels, not visual quality.
+    import random
+    rng=random.Random(123456)
+    layers=[("attn.out_proj",5376,7168),("attn.qkv_proj",21504,5376),
+            ("mlp.fc1",28672,5376),("mlp.fc2",5376,14336)]
+    rank=224
+    for i,strength in enumerate((0.9,0.8,0.7,0.8,0.8)):
+        header={}
+        pos=0
+        for j in range(i,208,5):
+            name,rows,cols=layers[j%4]
+            prefix=f"diffusion_model.blocks.{(j//4)%50}.{name}"
+            for suffix,shape in [("lora_down",[rank,cols]),("lora_up",[rows,rank])]:
+                end=pos+2*shape[0]*shape[1]
+                header[f"{prefix}.{suffix}.weight"]={"dtype":"BF16","shape":shape,"data_offsets":[pos,end]}
+                pos=end
+        raw=json.dumps(header).encode()
+        raw+=b" "*(-len(raw)%8)
+        path=tmp/f"bench{i}.safetensors"
+        with path.open("wb") as out:
+            out.write(len(raw).to_bytes(8,"little")+raw)
+            block=bytearray(2*1024*1024)
+            block[::2]=rng.randbytes(len(block)//2)
+            block[1::2]=rng.randbytes(len(block)//2).translate(bytes(0x38 if x<128 else 0xb8 for x in range(256)))
+            while pos:
+                n=min(pos,len(block))
+                out.write(block[:n])
+                pos-=n
+        args.extend(["--lora",f"{path}:{strength}:{mode}"])
+
 def command(x,tmp):
     action=x["action"]
     eros=x.get("model")=="erosmax"
+    if x.get("eros_bench") is not None and (not eros or x.get("loras") or x["eros_bench"] not in ("baseline","candidate")): raise ValueError("benchmark")
     if eros and (action not in ("h3_t2v_generate","h3_generate") or x.get("steps",8)!=8
                  or x.get("quant","int8")!="int8" or x.get("adapter_check")):
         raise ValueError("ErosMax preview: T2V/I2V INT8 8 steps only")
@@ -150,7 +186,7 @@ def command(x,tmp):
     if eros:
         # ErosMax has Turbo merged. Use the checkpoint's 12/3 schedule.
         args[args.index("--lora"):args.index("--frames")]=[
-            "--sampler","res_multistep","--cfg","1.0","--shift","12/3","--steps","8"]
+            "--sampler","res_multistep","--cfg","1.0","--shift","12/3","--steps","8","--spark",eros_profile(x)[1]]
     if ref:
         refs=x.get("reference_images",[])
         if not 2<=len(refs)<=3: raise ValueError("references")
@@ -186,7 +222,8 @@ def command(x,tmp):
         fetch(meta["url"],target,size,meta["id"])
         with target.open("rb") as f:
             if target.stat().st_size!=size or hashlib.file_digest(f,"sha256").hexdigest()!=meta["sha256"]: raise ValueError("LoRA digest")
-        args.extend(["--lora",f"{target}:{s}:branch"])
+        method=eros_profile(x)[0] if eros else "branch"
+        args.extend(["--lora",f"{target}:{s}:{method}"])
     return args
 
 def benchmark_adapters(tmp,args):
@@ -384,6 +421,8 @@ def handler(job):
             args[args.index(dit)]=int4_path()
         if x.get("quant")=="int4":
             args[args.index("dit=int8")]="dit=w4a8"
+        if eros and x.get("eros_bench"):
+            eros_fixture(tmp,args,eros_profile(x)[0])
         ready=time.monotonic()
         r=subprocess.run(args,timeout=750)
         if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")

@@ -109,6 +109,7 @@ class BundleTest(unittest.TestCase):
                 self.assertNotIn("--knots",args)
                 self.assertIn("res_multistep",args)
                 self.assertIn("12/3",args)
+                self.assertEqual(args[args.index("--spark")+1],"on")
                 self.assertEqual("--first-frame" in args,action=="h3_generate")
             with self.assertRaises(ValueError):worker.command(dict(x,action="h3_generate",steps=4),Path(d))
 
@@ -118,7 +119,7 @@ class BundleTest(unittest.TestCase):
             x=dict(action="h3_generate",model="erosmax",width=864,height=480,length=73,seed=42,prompt="boat",image="YWJj",loras=[dict(registered=meta,strength=1.8)])
             args=worker.command(x,Path(d))
             self.assertEqual(args.count("--lora"),1)
-            self.assertTrue(args[args.index("--lora")+1].endswith(":1.8:branch"))
+            self.assertTrue(args[args.index("--lora")+1].endswith(":1.8:fold"))
             with self.assertRaises(ValueError):worker.command(dict(x,loras=x["loras"]*6),Path(d))
             meta["sha256"]="0"*64
             with self.assertRaises(ValueError):worker.command(x,Path(d))
