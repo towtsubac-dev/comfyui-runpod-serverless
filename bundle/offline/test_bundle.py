@@ -123,3 +123,16 @@ class BundleTest(unittest.TestCase):
             with self.assertRaises(ValueError):worker.command(dict(x,loras=x["loras"]*6),Path(d))
             meta["sha256"]="0"*64
             with self.assertRaises(ValueError):worker.command(x,Path(d))
+ 
+    def test_eros_first_last_and_extension(self):
+        with tempfile.TemporaryDirectory() as d:
+            x=dict(action="h3_first_last_generate",model="erosmax",width=864,height=480,length=73,seed=42,steps=8,prompt="boat",image="YWJj",last_frame="ZGVm")
+            args=worker.command(x,Path(d))
+            for flag in ("--first-frame","--last-frame","--spark","on"):
+                self.assertIn(flag,args)
+            with self.assertRaises(ValueError):worker.extension_input(dict(x,extend_seconds=3,continuation="ref2va"),Path(d))
+            with patch.object(worker.subprocess,"check_output",return_value=b'{"streams":[{"codec_type":"video","duration":"3","width":864,"height":480}]}'), patch.object(worker,"media",side_effect=lambda *args:args[-1].write_bytes(b"abc")):
+                for seconds,n in [(3,73),(5,124),(8,192),(10,243)]:
+                    y,_=worker.extension_input(dict(x,action="h3_extend_generate",video="YWJj",extend_seconds=seconds),Path(d))
+                    self.assertEqual((y["action"],y["length"]),("h3_generate",n))
+                    self.assertIn("--first-frame",worker.command(y,Path(d)))
