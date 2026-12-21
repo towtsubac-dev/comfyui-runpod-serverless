@@ -131,7 +131,7 @@ def command(x,tmp):
     action=x["action"]
     eros=x.get("model")=="erosmax"
     if eros and (action not in ("h3_t2v_generate","h3_generate") or x.get("steps",8)!=8
-                 or x.get("quant","int8")!="int8" or x.get("adapter_check") or x.get("loras")):
+                 or x.get("quant","int8")!="int8" or x.get("adapter_check")):
         raise ValueError("ErosMax preview: T2V/I2V INT8 8 steps only")
     ref=action=="h3_ref2va_generate"
     steps=x.get("steps",8)
@@ -180,7 +180,8 @@ def command(x,tmp):
         meta=item["registered"]
         s=float(item["strength"])
         size=meta["size"]
-        if not -1.5<=s<=1.5 or not 0<size<=2147483648 or not re.fullmatch("[0-9a-f]{64}",meta["sha256"]): raise ValueError("LoRA metadata")
+        limit=2 if eros else 1.5
+        if not -limit<=s<=limit or not 0<size<=2147483648 or not re.fullmatch("[0-9a-f]{64}",meta["sha256"]): raise ValueError("LoRA metadata")
         target=tmp/f"adapter{i}.safetensors"
         fetch(meta["url"],target,size,meta["id"])
         with target.open("rb") as f:
