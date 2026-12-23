@@ -1,0 +1,23 @@
+name: PRISM Tela test
+on:
+  push:
+    branches: [experiment/tela-prism-int8]
+    paths: ['bundle/offline/prism.py', '.github/workflows/prism-test.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          python -m py_compile bundle/offline/prism.py
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --push --provenance=false -t ghcr.io/towtsubac-dev/tela-h3:prism-$GITHUB_SHA -f- . <<'EOF'
+          FROM ghcr.io/towtsubac-dev/tela-h3@sha256:673ed2b85ac2fcad68c6fa6627c3843492ec666e9e5cc331a009e23a8036d809
+          COPY --link bundle/offline/prism.py bundle/offline/worker.py tela/models.json /app/
+          ENTRYPOINT ["python","-u","/app/prism.py"]
+          CMD []
+          EOF
