@@ -28,8 +28,10 @@ w.prepare=prepare
 
 def handler(job):
     x=job["input"]
-    if x.get("model")!="prism" or x.get("action") not in ("h3_generate","h3_t2v_generate"):
-        raise ValueError("Only PRISM I2V/T2V tests")
+    if x.get("model")!="prism" or x.get("action") not in ("h3_generate","h3_t2v_generate","h3_first_last_generate","h3_extend_generate"):
+        raise ValueError("Unsupported PRISM action")
+    if x.get("continuation","i2v")!="i2v" or "reference_images" in x:
+        raise ValueError("Ref2VA requires ComfyUI")
     # Reuse the merged-checkpoint path, without any Turbo adapter.
     result=w.handler({"input":dict(x,model="erosmax")})
     result["checkpoint"]=URL.split("/")[-1]
