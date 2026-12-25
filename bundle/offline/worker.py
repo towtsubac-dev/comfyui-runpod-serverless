@@ -184,7 +184,8 @@ def command(x,tmp):
             args.extend(["--"+flag+"-frame",str(target)])
     items=x.get("loras",[])
     if len(items)>5: raise ValueError("LoRA count")
-    for i,item in enumerate(items):
+    def adapter(entry):
+        i,item=entry
         meta=item["registered"]
         s=float(item["strength"])
         size=meta["size"]
@@ -195,7 +196,12 @@ def command(x,tmp):
         with target.open("rb") as f:
             if target.stat().st_size!=size or hashlib.file_digest(f,"sha256").hexdigest()!=meta["sha256"]: raise ValueError("LoRA digest")
         method="fold" if eros else "branch"
-        args.extend(["--lora",f"{target}:{s}:{method}"])
+        return f"{target}:{s}:{method}"
+    if items:
+        # Bound concurrent transfers and preserve fold order, including signed weights.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for value in pool.map(adapter,enumerate(items)):
+                args.extend(["--lora",value])
     return args
 
 def benchmark_adapters(tmp,args):
@@ -368,10 +374,26 @@ def join_extension(path,src,d,audio,fit,seconds,ref):
           "-maxrate",f"{rate}k","-bufsize",f"{rate}k","-c:a","aac","-b:a","128k","-movflags","+faststart",output)
     return output
 
+def perf_fields(log):
+    # Only expose numeric counters, never raw model logs or user prompts.
+    lines=[line for line in log.splitlines() if "[tela:perf]" in line]
+    if not lines:
+        return {}
+    line=lines[-1]
+    fields={key+"_s":float(val) for key,val in
+            re.findall(r"\b(load|enc|dit|vae)=([0-9]{1,5}\.[0-9]{1,4})s\b",line)}
+    if "spark_fallback=dense" in line:
+        fields["dense_fallback"]=True
+    match=re.search(r"streamed_blocks=(\d{1,3})/(\d{1,3})",line)
+    if match:
+        fields["streamed_blocks"],fields["total_blocks"]=map(int,match.groups())
+    return fields
+
 def handler(job):
     with tempfile.TemporaryDirectory() as folder:
         tmp=Path(folder)
         x=job["input"]
+        started=time.monotonic()
         join=None
         eros=x.get("model")=="erosmax"
         if x.get("action")=="h3_extend_generate":
@@ -394,12 +416,25 @@ def handler(job):
         if x.get("quant")=="int4":
             args[args.index("dit=int8")]="dit=w4a8"
         ready=time.monotonic()
-        r=subprocess.run(args,timeout=750)
-        if r.returncode: raise RuntimeError(f"Tela render exit {r.returncode}")
+        # Capture both streams without buffering the entire renderer log in RAM.
+        with tempfile.TemporaryFile() as log:
+            r=subprocess.run(args,timeout=750,stdout=log,stderr=subprocess.STDOUT)
+            rendered=time.monotonic()
+            log.seek(max(0,log.tell()-65536))
+            tail=log.read().decode("utf-8",errors="replace")
+        if r.returncode:
+            raise RuntimeError(f"Tela render exit {r.returncode}")
+        timings=perf_fields(tail)
+        timings.update(input_s=start-started,process_s=rendered-ready,steps=steps,
+                       spark_requested="--spark" in args and args[args.index("--spark")+1]=="on")
+
         path=join_extension(tmp/"clip.mp4",*join) if join else finish_clip(tmp,x)
         if path.stat().st_size>7000000: raise ValueError("Preview clip too large")
         probe=subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,width,height,nb_frames","-of","json",str(path)])
-        return {"outputs":[{"type":"video","filename":path.name,"data":base64.b64encode(path.read_bytes()).decode()}],
+        encoded=base64.b64encode(path.read_bytes()).decode()
+        timings["output_s"]=time.monotonic()-rendered
+        print("Tela timings",json.dumps(dict(timings,prepare_s=ready-start)),flush=True)
+        return {"tela_timings":timings,"outputs":[{"type":"video","filename":path.name,"data":encoded}],
                 "streams":json.loads(probe)["streams"],"cached_models":hits,"load_s":ready-start,"render_s":time.monotonic()-ready}
 
 if __name__=="__main__":
