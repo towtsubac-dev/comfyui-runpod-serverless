@@ -28,3 +28,13 @@ parts and output layers. The runtime assembles the parts under TELA_MODELS.
 Log tela_timings.checkpoint_source, checkpoint_s, prepare_s and process_s.
 Checkpoint time overlaps encoder and VAE preparation. Compare total billed
 worker time separately from queue delay and image pull using RunPod records.
+
+## Private cache
+
+Build from repository root using BuildKit with
+`docker build --target prism-cache -f tela/Dockerfile -t tela:prism-cache .`.
+Select twsub/Tela-PRISM-INT8 in the RunPod Model field with read-only HF
+access after all four weights are present. Set TELA_PRISM_CACHE_REV to the
+40-character commit selected by RunPod. Leave the production endpoint unchanged
+until a fresh worker reports private-cache and all four model_verify_s entries.
+Missing or corrupt files stop the job without a network fallback.

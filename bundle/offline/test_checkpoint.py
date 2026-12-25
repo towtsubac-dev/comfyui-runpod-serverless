@@ -54,3 +54,27 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(),b"abcd")
         self.assertEqual(c.stage(w)["checkpoint_source"],"warm")
         self.download.assert_not_called()
+
+    def test_private_snapshot(self):
+        rev="f"*40
+        repo=Path(os.environ["TELA_HF_HUB"])/"models--twsub--Tela-PRISM-INT8"
+        snapshot=repo/"snapshots"/rev
+        pins={k:c.SHA for k in ("text_encoders/t","vae/a","vae/v")}
+        with patch.dict(w.spec,pins=pins):
+            with self.assertRaises(ValueError):
+                c.prepare_private(w,"../main")
+            for key in [*pins,"diffusion_models/"+c.NAME]:
+                path=snapshot/key
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(b"abcd")
+            self.assertEqual(c.prepare_private(w,rev)[0],0)
+            self.assertEqual(c.prepare_private(w,rev)[0],4)
+            for key in pins:
+                self.assertTrue((w.root/key).samefile(snapshot/key))
+            (snapshot/"vae/a").write_bytes(b"bad")
+            with self.assertRaises(ValueError):
+                c.prepare_private(w,rev)
+            (snapshot/"vae/a").unlink()
+            with self.assertRaises(FileNotFoundError):
+                c.prepare_private(w,rev)
+            self.download.assert_not_called()

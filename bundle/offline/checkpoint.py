@@ -61,3 +61,56 @@ def verified(w,dest):
         return json.loads(dest.with_suffix(".verified.json").read_text())==w.identity(dest,SHA)
     except (OSError,ValueError,RuntimeError):
         return False
+
+def prepare_private(w, revision):
+    """Use one immutable HF snapshot, including the encoder and both VAEs."""
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+    if not re.fullmatch("[0-9a-f]{40}",revision):
+        raise ValueError("Expected pinned PRISM cache commit")
+    hub=Path(os.getenv("TELA_HF_HUB","/runpod-volume/huggingface-cache/hub"))
+    repo=(hub/"models--twsub--Tela-PRISM-INT8").resolve(strict=True)
+    snapshot=repo/"snapshots"/revision
+    name="diffusion_models/"+NAME
+    pins={name:SHA,**{k:v for k,v in w.spec["pins"].items()
+                      if k.startswith(("text_encoders/","vae/"))}}
+    if len(pins)!=4:
+        raise ValueError("Incomplete PRISM model manifest")
+    w.root.mkdir(parents=True,exist_ok=True)
+    os.environ.update(TELA_MODELS=str(w.root),HF_HUB_OFFLINE="1")
+    print("Powered by MiniMax H3",flush=True)
+
+    def verify(item):
+        key,digest=item
+        start=time.monotonic()
+        src=(snapshot/key).resolve(strict=True)
+        if not src.is_relative_to(repo) or not src.is_file():
+            raise ValueError("Invalid cache path: "+key)
+        dest=w.root/key
+        marker=dest.with_suffix(".verified.json")
+        before=w.identity(src,digest)
+        try:
+            if dest.is_symlink() and dest.samefile(src) and json.loads(marker.read_text())==before:
+                return True,time.monotonic()-start
+        except (ValueError,OSError):
+            pass
+        with src.open("rb") as f:
+            actual=hashlib.file_digest(f,"sha256").hexdigest()
+        if actual!=digest or before!=w.identity(src,digest):
+            raise ValueError("Invalid cache digest: "+key)
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+            link=Path(temp)/dest.name
+            link.symlink_to(src)
+            stamp=Path(temp)/marker.name
+            stamp.write_text(json.dumps(before))
+            os.replace(link,dest)
+            os.replace(stamp,marker)
+        return False,time.monotonic()-start
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results=dict(zip(pins,pool.map(verify,pins.items())))
+    hits=sum(hit for hit,_ in results.values())
+    metrics=dict(checkpoint_source="private-cache",checkpoint_s=results[name][1],
+                 model_verify_s={k:t for k,(_,t) in results.items()})
+    return hits,dict(checkpoint=NAME,metrics=metrics)

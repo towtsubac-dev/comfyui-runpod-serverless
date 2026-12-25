@@ -17,6 +17,9 @@ def command(x,tmp):
 
 def prepare(ref,steps,quant,diagnostic,eros):
     assert eros and not ref and not diagnostic and quant=="int8" and steps==8
+    revision=w.os.getenv("TELA_PRISM_CACHE_REV")
+    if revision:
+        return checkpoint.prepare_private(w,revision)
     # SHA-256 from the immutable Git LFS pointer at the pinned revision.
     w.EXTRA["eros"]=[URL,checkpoint.SHA]
     return original_prepare(ref,steps,quant,diagnostic,eros,stage_checkpoint=lambda: checkpoint.stage(w))
