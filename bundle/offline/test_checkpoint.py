@@ -78,3 +78,31 @@ class CheckpointTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 c.prepare_private(w,rev)
             self.download.assert_not_called()
+
+    def test_header_mode(self):
+        header=b'{"test":{}}'
+        data=len(header).to_bytes(8,"little")+header+b"payload"
+        record=(len(data),len(header),hashlib.sha256(header).hexdigest())
+        with patch.dict(c.HEADERS,{c.SHA:record}):
+            self.file.write_bytes(data)
+            c.verify_header(self.file,c.SHA)
+            for bad in [data[:-1],bytes(8)+data[8:],data[:8]+b"!"+data[9:]]:
+                self.file.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    c.verify_header(self.file,c.SHA)
+            with patch.dict(os.environ,TELA_PRISM_VERIFY="header"):
+                with self.assertRaises(ValueError):
+                    c.prepare_private(w,"e"*40)
+                pins={k:c.SHA for k in ("text_encoders/t","vae/a","vae/v")}
+                repo=Path(os.environ["TELA_HF_HUB"])/"models--twsub--Tela-PRISM-INT8"
+                for key in [*pins,"diffusion_models/"+c.NAME]:
+                    path=repo/"snapshots"/c.PRIVATE_REV/key
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    path.write_bytes(data)
+                with patch.dict(w.spec,pins=pins):
+                    with patch.object(hashlib,"file_digest",side_effect=AssertionError):
+                        self.assertEqual(c.prepare_private(w,c.PRIVATE_REV)[0],0)
+                        self.assertEqual(c.prepare_private(w,c.PRIVATE_REV)[0],4)
+                    os.environ["TELA_PRISM_VERIFY"]="full"
+                    with self.assertRaises(ValueError):
+                        c.prepare_private(w,c.PRIVATE_REV)

@@ -62,12 +62,39 @@ def verified(w,dest):
     except (OSError,ValueError,RuntimeError):
         return False
 
+# Exact file length, safetensors header length and header SHA-256 by full SHA.
+# Only for the snapshot verified in full before enabling this mode.
+PRIVATE_REV = "23756ac66e5ce8d2c298cf385cdba068c4b33469"
+HEADERS = {
+    "948e1d56621f5e76677d515939c716ebf85de8131e4e498013c87ec9e4edba46": (
+        20284678584, 99312, "07d7f608e2d7d85be7dd26c83158401b8c5f55c1c71840cd6d92ba12918fbbca"),
+    "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923": (
+        27141342152, 181104, "dfe52485de6549d36206ddb18914072580d162f2e75c2dbd76b61e7a88875718"),
+    "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48": (
+        605254808, 105520, "23fb27ab02c45d7c6f5dfe5c3255ef956a5a13853c869b784bf8de4a1537d06b"),
+    "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e": (
+        2811065184, 99512, "924832324df60052c8bca092f0e78d76fe82e9c6583d7fd1131c53e11876ff06"),
+}
+
+def verify_header(src, digest):
+    if digest not in HEADERS:
+        raise ValueError("Unrecognized PRISM weights")
+    size, length, expected = HEADERS[digest]
+    with src.open("rb") as f:
+        if os.fstat(f.fileno()).st_size != size or f.read(8) != length.to_bytes(8,"little"):
+            raise ValueError("Invalid safetensors size or header length")
+        if hashlib.sha256(f.read(length)).hexdigest() != expected:
+            raise ValueError("Invalid safetensors header")
+
 def prepare_private(w, revision):
     """Use one immutable HF snapshot, including the encoder and both VAEs."""
     import re
     from concurrent.futures import ThreadPoolExecutor
     if not re.fullmatch("[0-9a-f]{40}",revision):
         raise ValueError("Expected pinned PRISM cache commit")
+    mode=os.getenv("TELA_PRISM_VERIFY","full")
+    if mode not in ("full","header") or (mode=="header" and revision!=PRIVATE_REV):
+        raise ValueError("Unsupported PRISM verification mode or revision")
     hub=Path(os.getenv("TELA_HF_HUB","/runpod-volume/huggingface-cache/hub"))
     repo=(hub/"models--twsub--Tela-PRISM-INT8").resolve(strict=True)
     snapshot=repo/"snapshots"/revision
@@ -87,16 +114,20 @@ def prepare_private(w, revision):
         if not src.is_relative_to(repo) or not src.is_file():
             raise ValueError("Invalid cache path: "+key)
         dest=w.root/key
-        marker=dest.with_suffix(".verified.json")
+        marker=dest.with_suffix(".header.json" if mode=="header" else ".verified.json")
         before=w.identity(src,digest)
         try:
             if dest.is_symlink() and dest.samefile(src) and json.loads(marker.read_text())==before:
                 return True,time.monotonic()-start
         except (ValueError,OSError):
             pass
-        with src.open("rb") as f:
-            actual=hashlib.file_digest(f,"sha256").hexdigest()
-        if actual!=digest or before!=w.identity(src,digest):
+        if mode=="header":
+            verify_header(src,digest)
+        else:
+            with src.open("rb") as f:
+                if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
+                    raise ValueError("Invalid cache digest: "+key)
+        if before!=w.identity(src,digest):
             raise ValueError("Invalid cache digest: "+key)
         dest.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
@@ -111,6 +142,6 @@ def prepare_private(w, revision):
     with ThreadPoolExecutor(max_workers=3) as pool:
         results=dict(zip(pins,pool.map(verify,pins.items())))
     hits=sum(hit for hit,_ in results.values())
-    metrics=dict(checkpoint_source="private-cache",checkpoint_s=results[name][1],
+    metrics=dict(verification=mode,checkpoint_source="private-cache",checkpoint_s=results[name][1],
                  model_verify_s={k:t for k,(_,t) in results.items()})
     return hits,dict(checkpoint=NAME,metrics=metrics)

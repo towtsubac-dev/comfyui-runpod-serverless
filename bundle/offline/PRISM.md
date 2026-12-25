@@ -38,3 +38,8 @@ access after all four weights are present. Set TELA_PRISM_CACHE_REV to the
 40-character commit selected by RunPod. Leave the production endpoint unchanged
 until a fresh worker reports private-cache and all four model_verify_s entries.
 Missing or corrupt files stop the job without a network fallback.
+
+TELA_PRISM_VERIFY defaults to full. For the pinned PRIVATE_REV only, header
+checks exact file sizes, 8-byte length fields and SHA-256 of every safetensors
+header. It cannot detect same-size payload corruption. Use only on a trusted
+cache. For an independent full audit, start a fresh worker in full mode.
