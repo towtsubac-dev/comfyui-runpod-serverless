@@ -1,0 +1,21 @@
+name: Build PRISM cache test worker
+on:
+  push:
+    branches: [perf/tela-paid-runtime]
+    paths: ['bundle/offline/**', 'tela/Dockerfile', 'tela/models.json', 'lora_url_policy.py', '.github/workflows/prism-cache.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  test-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s bundle/offline
+      - run: |
+          image="ghcr.io/towtsubac-dev/tela-h3:prism-cache-$GITHUB_SHA"
+          docker build --target prism-cache -f tela/Dockerfile -t "$image" .
+          docker run --rm --entrypoint python "$image" -c 'import prism,runpod,lora_url_policy,checkpoint'
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
