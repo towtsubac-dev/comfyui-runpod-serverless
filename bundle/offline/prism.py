@@ -1,7 +1,9 @@
 """Isolated PRISM INT8 Tela smoke-test worker."""
 import worker as w
 
-URL="https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM/resolve/c3240ac4508f431899b663cb00062bfa49d4bdc6/PRISM_DMAD_PDMD_int8.safetensors"
+import checkpoint
+from checkpoint import URL
+
 original_command=w.command
 original_prepare=w.prepare
 
@@ -16,8 +18,8 @@ def command(x,tmp):
 def prepare(ref,steps,quant,diagnostic,eros):
     assert eros and not ref and not diagnostic and quant=="int8" and steps==8
     # SHA-256 from the immutable Git LFS pointer at the pinned revision.
-    w.EXTRA["eros"]=[URL,"948e1d56621f5e76677d515939c716ebf85de8131e4e498013c87ec9e4edba46"]
-    return original_prepare(ref,steps,quant,diagnostic,eros)
+    w.EXTRA["eros"]=[URL,checkpoint.SHA]
+    return original_prepare(ref,steps,quant,diagnostic,eros,stage_checkpoint=lambda: checkpoint.stage(w))
 
 w.command=command
 w.prepare=prepare

@@ -3,7 +3,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
 
-spec=json.loads(Path(__file__).with_name("models.json").read_text())
+manifest=Path(__file__).with_name("models.json")
+if not manifest.exists():
+    manifest=Path(__file__).resolve().parents[2]/"tela"/"models.json"
+spec=json.loads(manifest.read_text())
 root=Path(os.getenv("TELA_MODELS","/models"))
 dit,turbo=[Path(p).name for p in spec["pins"] if p.startswith(("diffusion_models/","loras/"))]
 
@@ -34,14 +37,20 @@ def prepare_file(item):
         tmp=path.with_suffix(".assembling")
         sha=hashlib.sha256()
         try:
-            with tmp.open("wb") as out:
+            # One outstanding hash per model bounds memory and preserves byte order.
+            with tmp.open("wb") as out, ThreadPoolExecutor(max_workers=1) as hashing:
+                pending=None
                 for i,part in enumerate(parts):
                     if part.name!=f"{path.name}.part{i:02d}":
                         raise ValueError("Non-contiguous parts: "+name)
                     with part.open("rb") as source:
                         while data:=source.read(8*1024*1024):
-                            sha.update(data)
+                            if pending:
+                                pending.result()
+                            pending=hashing.submit(sha.update,data)
                             out.write(data)
+                if pending:
+                    pending.result()
             if sha.hexdigest()!=digest:
                 raise ValueError("Bundle digest mismatch: "+name)
             os.replace(tmp,path)
@@ -57,7 +66,7 @@ def prepare_file(item):
     print("Verified model",name,round(time.monotonic()-start,2),"seconds")
     return "verified"
 
-def prepare(ref=False,steps=8,quant="int8",diagnostic=False,eros=False):
+def prepare(ref=False,steps=8,quant="int8",diagnostic=False,eros=False,stage_checkpoint=None):
     # Keep application model discovery and HF download paths identical.
     root.mkdir(parents=True,exist_ok=True)
     os.environ["TELA_MODELS"]=str(root)
@@ -78,13 +87,17 @@ def prepare(ref=False,steps=8,quant="int8",diagnostic=False,eros=False):
                and (diagnostic or not item[0].startswith("loras/"))]
         print("Ref2VA only: skipping FL2VA checkpoint",flush=True)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        if eros:
+        if stage_checkpoint:
+            extras["metrics"]=pool.submit(stage_checkpoint)
+        elif eros:
             extras["checkpoint"]=pool.submit(extra_path,"eros","diffusion_models")
         elif ref:
             extras["checkpoint"]=pool.submit(extra_path,quant,"diffusion_models")
             extras["turbo"]=pool.submit(extra_path,"ref"+str(steps),"loras")
         states=list(pool.map(prepare_file,items))
         resolved={key:future.result() for key,future in extras.items()}
+    if "metrics" in resolved:
+        resolved["checkpoint"]=resolved["metrics"].pop("checkpoint")
     print("Verified cache hits",states.count("cached"),"of",len(items))
     return states.count("cached"),resolved
 
@@ -425,7 +438,7 @@ def handler(job):
         if r.returncode:
             raise RuntimeError(f"Tela render exit {r.returncode}")
         timings=perf_fields(tail)
-        timings.update(input_s=start-started,process_s=rendered-ready,steps=steps,
+        timings.update(models.get("metrics",{}),prepare_s=ready-start,input_s=start-started,process_s=rendered-ready,steps=steps,
                        spark_requested="--spark" in args and args[args.index("--spark")+1]=="on")
 
         path=join_extension(tmp/"clip.mp4",*join) if join else finish_clip(tmp,x)
