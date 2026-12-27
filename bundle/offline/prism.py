@@ -7,16 +7,27 @@ from checkpoint import URL
 original_command=w.command
 original_prepare=w.prepare
 
+# Inverse beta(0.5, 0.7) at i/steps, descending. Precomputed to avoid scipy on GPU workers.
+KNOTS={
+    6:"1,0.8360718,0.596807,0.3610839,0.1682878,0.0432233,0",
+    8:"1,0.8893981,0.7192856,0.5356855,0.3610839,0.2109082,0.0961767,0.024407,0",
+    12:"1,0.9370904,0.8360718,0.7192856,0.596807,0.4756162,0.3610839,0.2574951,0.1682878,0.0961767,0.0432233,0.0108773,0",
+}
+
 def command(x,tmp):
-    args=original_command(x,tmp)
+    steps=x.get("steps",8)
+    if type(steps)!=int or steps not in KNOTS:
+        raise ValueError("PRISM requires 6, 8 or 12 steps")
+    # The shared merged-checkpoint builder supplies its own fixed schedule.
+    args=original_command(dict(x,steps=8),tmp)
     # PRISM distilled checkpoint, Euler, approximate beta(0.5,0.7) knots.
     args[args.index("--sampler"):args.index("--spark")]=[
-        "--sampler","euler","--cfg","1.0","--shift","12/3","--steps","8",
-        "--knots","1,0.8893981,0.7192856,0.5356855,0.3610839,0.2109082,0.0961767,0.024407,0"]
+        "--sampler","euler","--cfg","1.0","--shift","12/3","--steps",str(steps),
+        "--knots",KNOTS[steps]]
     return args
 
 def prepare(ref,steps,quant,diagnostic,eros):
-    assert eros and not ref and not diagnostic and quant=="int8" and steps==8
+    assert eros and not ref and not diagnostic and quant=="int8" and steps in KNOTS
     revision=w.os.getenv("TELA_PRISM_CACHE_REV")
     if revision:
         return checkpoint.prepare_private(w,revision)

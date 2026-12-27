@@ -21,6 +21,16 @@ class RuntimeTest(unittest.TestCase):
                     self.assertEqual(args[args.index(flag)+1],value)
                 self.assertEqual(len(args[args.index("--knots")+1].split(",")),9)
                 self.assertNotIn("--lora",args)
+                for steps in (6,8,12):
+                    args=prism.command(dict(x,action=action,steps=steps),Path(d))
+                    self.assertEqual(args[args.index("--steps")+1],str(steps))
+                    knots=list(map(float,args[args.index("--knots")+1].split(",")))
+                    self.assertEqual(len(knots),steps+1)
+                    self.assertEqual((knots[0],knots[-1]),(1,0))
+                    self.assertTrue(all(a>b for a,b in zip(knots,knots[1:])))
+            for steps in (4,7,10,12.0,"6",None):
+                with self.assertRaises(ValueError):
+                    prism.command(dict(x,action="h3_generate",steps=steps),Path(d))
             with patch.object(prism,"original_prepare"),patch.dict(worker.EXTRA),patch.object(worker.subprocess,"check_output") as call:
                 prism.prepare(False,8,"int8",False,True)
                 call.assert_not_called()
