@@ -1,0 +1,16 @@
+name: Publish PRISM CRF16
+on:
+  push:
+    branches: [release/prism-crf16]
+    paths: ['.github/workflows/prism-quality.yml', 'prism_quality.py', 'prism-quality.patch']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python prism_quality.py
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
