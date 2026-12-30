@@ -1,0 +1,21 @@
+name: Verify and publish PRISM Tela 0.6.3
+on:
+  push:
+    branches: [release/prism-tela-063]
+    paths: ['bundle/offline/**', 'tela/Dockerfile', 'tela/models.json', 'lora_url_policy.py', '.github/workflows/prism-upgrade.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  test-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s bundle/offline
+      - run: |
+          image="ghcr.io/towtsubac-dev/tela-h3:prism-upgrade-$GITHUB_SHA"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --target prism-upgrade -f tela/Dockerfile -t "$image" .
+          docker run --rm --entrypoint python "$image" -c 'import prism,runpod,lora_url_policy,checkpoint'
+          docker push "$image"
